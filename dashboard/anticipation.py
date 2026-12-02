@@ -12,10 +12,19 @@ Principes (cadrage DRH) :
 import numpy as np
 import pandas as pd
 
-from preparation import entrainer_modele
+from preparation import (
+    _fit_base,
+    _make_meta,
+    _predict_base,
+    entrainer_modele,
+)
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
 
 EXCLUES = ["genre", "source_sirh"]
-NIVEAUX = [("Très élevé", 0.05), ("Élevé", 0.16), ("Modéré", 0.50), ("Faible", 1.00)]
+NIVEAUX = [("Très élevé", 0.05), ("Élevé", 0.135), ("Modéré", 0.50), ("Faible", 1.00)]
 ORDRE_NIVEAUX = [n for n, _ in NIVEAUX]
 N_PERIODES_VALIDATION = 3
 
@@ -45,18 +54,45 @@ def validation_temporelle(df, feats):
 
     Renvoie un DataFrame (une ligne par collaborateur validé) : date, probabilité, rang, niveau, départ réel.
     """
-    hist = df[df["jeu"] == "historique"]
+    hist = df[df["jeu"] == "historique"].reset_index(drop=True)
+    y = hist["target"].astype(int).values
     dates = sorted(hist["date_reference"].unique())
+    cats = [c for c in feats if not pd.api.types.is_numeric_dtype(hist[c])]
+    nums = [c for c in feats if c not in cats]
+
+    # Méta-cohortes temporelles calculées une seule fois sans fuite (comme dans le notebook)
+    metas = []
+    for d in dates[1:]:
+        mt = (hist["date_reference"] < d).values
+        mv = (hist["date_reference"] == d).values
+        B = hist.loc[mv].reset_index(drop=True)
+        bm = _fit_base(hist.loc[mt], y[mt], feats, nums, cats)
+        M = _make_meta(B, _predict_base(bm, hist.loc[mv], feats, cats))
+        M["y"] = y[mv]
+        M["date"] = d
+        metas.append(M)
+
+    cols = [c for c in metas[0].columns if c not in ("y", "date")]
     lignes = []
-    for d in dates[-N_PERIODES_VALIDATION:]:
-        passe = hist[hist["date_reference"] < d]
-        val = hist[hist["date_reference"] == d]
-        modele = entrainer_modele(passe.assign(jeu="historique"), feats)
-        p = modele.predict_proba(val[feats])[:, 1]
+    start = max(1, len(metas) - N_PERIODES_VALIDATION)
+    for i in range(start, len(metas)):
+        train_meta = pd.concat(metas[:i], ignore_index=True)
+        val_meta = metas[i]
+        stacker = make_pipeline(
+            SimpleImputer(strategy="median", add_indicator=True),
+            StandardScaler(),
+            LogisticRegression(C=0.003, max_iter=5000, random_state=42),
+        )
+        stacker.fit(train_meta[cols], train_meta["y"])
+        p = stacker.predict_proba(val_meta[cols])[:, 1]
         r = rang_depuis_le_haut(p)
-        lignes.append(pd.DataFrame({"date": d, "probabilite": p, "rang": r,
-                                    "niveau": [niveau_depuis_rang(x) for x in r],
-                                    "depart": val["target"].astype(int).values}))
+        lignes.append(pd.DataFrame({
+            "date": val_meta["date"].values,
+            "probabilite": p,
+            "rang": r,
+            "niveau": [niveau_depuis_rang(x) for x in r],
+            "depart": val_meta["y"].astype(int).values,
+        }))
     return pd.concat(lignes, ignore_index=True)
 
 
@@ -114,19 +150,21 @@ def famille(nom):
     n = nom.split("__", 1)[1]
     if n.startswith("missingindicator_"):
         return "donnees"
-    if n in ("ratio_salaire_reference", "ratio_carre", "ratio_sous_90pct", "salaire_mensuel",
-             "reference_salaire_grade", "salaire_12m_avant"):
+    if n in ("ratio_salaire_reference", "ratio_clip", "ratio_carre", "ratio_sous_90pct", "salaire_mensuel",
+             "reference_salaire_grade", "salaire_12m_avant", "sal_pct_grade", "sal_vs_poste_med",
+             "ratio_pct_dept", "dept_ratio_mean"):
         return "remuneration"
     if n == "taux_evolution_salaire":
         return "evolution_salaire"
-    if n.startswith(("engagement", "eng_carre", "eng_sous_3", "evolution_engagement")):
+    if n.startswith(("engagement", "eng_min", "eng_z_", "dept_eng_mean", "eng_carre", "eng_sous_3",
+                     "evolution_engagement")):
         return "engagement"
-    if n.startswith(("performance", "evolution_performance", "ecart_perf_engagement")):
+    if n.startswith(("performance", "perf_z_", "evolution_performance", "ecart_perf_engagement")):
         return "performance"
-    if n.startswith(("jours_abs", "nb_abs", "abs_non_just", "log_", "tendance_absence", "mois_avec_absence",
-                     "mois_depuis_derniere_abs")):
+    if n.startswith(("jours_abs", "nb_abs", "abs_non_just", "abs_3m_nj", "nj_ratio", "log_",
+                     "tendance_absence", "mois_avec_absence", "mois_depuis_derniere_abs")):
         return "absences"
-    if n in ("anciennete", "annees_depuis_promotion", "jamais_promu", "age", "age_embauche"):
+    if n in ("anciennete", "anciennete_lt6m", "annees_depuis_promotion", "jamais_promu", "age", "age_embauche"):
         return "carriere"
     if n == "eng_x_ratio":
         return "interaction"
@@ -139,7 +177,8 @@ def contributions(modele, X, reference):
     Une contribution positive signifie « ce trait rapproche le score du haut de la distribution »
     par rapport à un collaborateur moyen ; ce n'est pas une cause.
     """
-    pre, lr = modele[0], modele[-1]
+    m = getattr(modele, "logit_modele", modele)
+    pre, lr = m[0], m[-1]
 
     def brut(df):
         Z = pre.transform(df)
