@@ -699,7 +699,7 @@ AIDE_COMMUNE = """**Comment lire cette page**
 
 AIDE_PAGES = {
     "vue-ensemble": "**Cette page** : les grands équilibres (effectif, diversité, recrutements, départs) en un coup d'œil.",
-    "assistant": "**Cette page** : questions fréquentes de la DRH. Les réponses sont calculées sur les données, sans IA "
+    "assistant": "**Cette page** : questions libres et questions fréquentes. Les réponses sont calculées sur les données, sans IA "
                  "externe : aucune donnée ne quitte le dashboard.",
     "recommandations": "**Cette page** : plan d'action établi par des règles explicites (turnover nettement au-dessus "
                        "de la moyenne, salaires sous 90 % de la référence, profils performants peu engagés, "
@@ -2425,13 +2425,6 @@ def synthese_pdf(d, sc, taux, per, contexte, nominatif):
 # ---------------------------------------------------------------------------
 # Assistant RH : questions guidées, réponses calculées sur les données (aucune IA externe)
 # ---------------------------------------------------------------------------
-import unicodedata
-
-
-def _sans_accents(t):
-    return "".join(c for c in unicodedata.normalize("NFD", t.lower()) if unicodedata.category(c) != "Mn")
-
-
 def _base_assistant():
     per, coh = PERIODES[-1], PERIODES_HIST[-1]
     cur = DF[DF["periode"] == per]
@@ -2537,191 +2530,575 @@ def r_masse_salariale():
 
 
 def r_recrutements():
-    arr = DF.groupby("periode")["arrivee"].sum()
-    dep = DF[DF["jeu"] == "historique"].groupby("periode")["target"].sum()
-    t = pd.DataFrame({"Arrivées": arr, "Départs à 6 mois": dep}).reindex(PERIODES)
-    der = PERIODES_HIST[-1]
-    txt = (f"Sur la cohorte **{der}**, **{int(dep[der])} départs** à 6 mois pour **{int(arr[der])} arrivées** sur le semestre "
-           f"précédent. Les arrivées du dernier semestre ({PERIODES[-1]}) sont au nombre de **{int(arr.iloc[-1])}**. "
-           "L'effectif augmente : les recrutements font plus que compenser les départs.")
-    fig = px.bar(t.reset_index().melt("periode", var_name="type", value_name="n").dropna(), x="periode", y="n", color="type",
-                 barmode="group", title="Arrivées et départs par période",
-                 color_discrete_map={"Arrivées": JAUNE, "Départs à 6 mois": GRIS_FONCE})
-    return txt, fig.update_layout(xaxis_title=None, yaxis_title=None), "arrivees"
+    """Arrivées et départs du même semestre : les départs de la cohorte précédente surviennent pendant la période."""
+    arr = DF.groupby("periode")["arrivee"].sum().reindex(PERIODES)
+    dep = DF[DF["jeu"] == "historique"].groupby("periode")["target"].sum().reindex(PERIODES).shift(1)
+    t = pd.DataFrame({"Arrivées": arr, "Départs": dep}).dropna()
+    ta, td = int(t["Arrivées"].sum()), int(t["Départs"].sum())
+    der, eff = t.iloc[-1], DF.groupby("periode").size()
+    hausse = int(eff.iloc[-1] - eff.iloc[0])
+    verdict = "Oui" if ta >= td else "Non"
+    txt = (f"**{verdict}.** De {t.index[0]} à {t.index[-1]}, on compte **{nb(ta)} arrivées** pour **{nb(td)} départs**. Sur le dernier "
+           f"semestre ({t.index[-1]}) : **{int(der['Arrivées'])} arrivées** pour **{int(der['Départs'])} départs**.")
+    if hausse > ta - td + 20:
+        txt += (f"\n\nAttention : l'effectif observé augmente pourtant de {nb(hausse)} personnes sur la période. Les dates d'embauche "
+                "ne suffisent pas à expliquer cette hausse : le fichier semble intégrer progressivement des collaborateurs déjà "
+                "en poste. À vérifier auprès de la source SIRH.")
+    fig = px.bar(t.rename_axis("periode").reset_index().melt("periode", var_name="type", value_name="n"), x="periode", y="n",
+                 color="type", barmode="group", title="Arrivées et départs du même semestre", text="n",
+                 color_discrete_map={"Arrivées": JAUNE, "Départs": GRIS_FONCE})
+    return txt, fig.update_layout(xaxis_title=None, yaxis_visible=False), "arrivees"
+
+
+def r_actions():
+    act, _ = modele_risque()
+    _, coh, cur, h = _base_assistant()
+    taux, _, _ = fiabilite()
+    actions = [a for a in rapport.plan_action(cur, h, act, taux) if a["priorite"] in ("Haute", "Moyenne")][:4]
+    txt = "Priorités issues des règles de la page Recommandations, pour toute l'entreprise :\n\n" + "\n".join(
+        f"{i}. **{a['constat']}**. {a['action']}." for i, a in enumerate(actions, 1))
+    return txt, None, "recommandations"
+
+
+def r_modele():
+    taux, _, auc = fiabilite()
+    txt = (f"Fiabilité **modérée** : AUC de **{nb(auc, 2)}** en validation "
+           "(0,5 = hasard, 1 = parfait). Taux de départ réellement observé par niveau : "
+           + ", ".join(f"**{k.lower()}** {pct(v, 0)}" for k, v in taux["taux"].items())
+           + ".\n\nMême au niveau « très élevé », la majorité des personnes ne partent pas : c'est un signal pour prioriser des "
+             "entretiens, pas une prédiction.")
+    fig = px.bar(x=taux.index, y=taux["taux"], text=[pct(v, 0) for v in taux["taux"]], title="Taux de départ observé par niveau",
+                 color_discrete_sequence=[JAUNE])
+    return txt, fig.update_layout(xaxis_title=None, yaxis_visible=False), "anticipation"
+
+
+def r_qualite():
+    per, _, cur, _ = _base_assistant()
+    manq = {"Département": (cur["departement"] == "Non renseigné").mean(), "Genre": (cur["genre"] == "Non renseigné").mean(),
+            "Niveau d'études": (cur["niveau_etude"] == "Non renseigné").mean(), "Performance": cur["performance_actuelle"].isna().mean(),
+            "Engagement": cur["engagement_actuel"].isna().mean(), "Salaire": cur["salaire_mensuel"].isna().mean()}
+    s = pd.Series(manq).sort_values(ascending=False)
+    txt = (f"Au **{DATES_LIB[per]}**, l'information la plus souvent absente est **{s.index[0].lower()}** ({pct(s.iloc[0])} de l'effectif), "
+           f"puis **{s.index[1].lower()}** ({pct(s.iloc[1])}). Une valeur absente n'est jamais comptée comme une valeur faible.")
+    return txt, _barres(s[s > 0], "Part de l'effectif sans information", pct), "qualite-donnees"
+
+
+def r_cout_depart():
+    return ("Le coût d'un départ n'est pas dans les données : c'est une **hypothèse** que vous réglez dans le simulateur "
+            "(6 mois de salaire par défaut). La page compare le coût d'une mesure de rétention au coût des départs évités. "
+            "Je ne lis pas le scénario affiché dans le simulateur."), None, "simulateur"
 
 
 QUESTIONS = [
-    ("Quel département perd le plus de collaborateurs ?", r_departs_departement,
-     ["depart", "perd", "quitt", "turnover", "demission", "partent", "fuite"], ["departement", "service", "ou"]),
-    ("Quels profils partent le plus ?", r_profils_departs,
-     ["profil", "qui part", "partent le plus", "contrat", "grade", "anciennete", "type"], []),
-    ("Qui accompagner en priorité ?", r_priorites,
-     ["accompagn", "priorit", "risque", "signal", "anticip", "retenir", "fideli", "prevoir", "predi"], []),
-    ("Où l'écart salarial femmes / hommes est-il le plus fort ?", r_ecart_salarial,
-     ["ecart", "femme", "homme", "egalite", "equite", "genre", "parite"], ["salai"]),
-    ("Quel département est le plus absent ?", r_absences, ["absen", "malad", "conge", "presence"], []),
-    ("Combien coûte la masse salariale ?", r_masse_salariale,
-     ["masse", "cout", "budget", "paie", "combien coute", "salaire total", "salaire"], []),
-    ("Comment évolue l'effectif ?", r_effectif, ["effectif", "evolu", "croissance", "combien de collab", "taille", "grandi"], []),
-    ("Les recrutements compensent-ils les départs ?", r_recrutements,
-     ["recrut", "arriv", "embauch", "compens", "remplac", "nouveaux"], []),
+    ("Quel département perd le plus de collaborateurs ?", r_departs_departement),
+    ("Quels profils partent le plus ?", r_profils_departs),
+    ("Qui accompagner en priorité ?", r_priorites),
+    ("Que faire en priorité ?", r_actions),
+    ("Où l'écart salarial femmes / hommes est-il le plus fort ?", r_ecart_salarial),
+    ("Quel département est le plus absent ?", r_absences),
+    ("Combien coûte la masse salariale ?", r_masse_salariale),
+    ("Comment évolue l'effectif ?", r_effectif),
+    ("Les recrutements compensent-ils les départs ?", r_recrutements),
+    ("Le modèle de risque est-il fiable ?", r_modele),
 ]
+CATALOGUE = {"profils": r_profils_departs, "priorites": r_priorites, "recrutements": r_recrutements, "actions": r_actions,
+             "modele": r_modele, "qualite": r_qualite, "cout_depart": r_cout_depart}
 
+# Pages où le bouton « Assistant » apparaît : mesure principale (complète une question incomplète comme « par grade ? »),
+# autres mesures du résumé, questions proposées.
+PAGES_ASSISTANT = {
+    "vue-ensemble": ("effectif", ["taux_depart", "salaire", "absenteisme"],
+                     ["Quel département perd le plus de collaborateurs ?", "Que faire en priorité ?"]),
+    "recommandations": ("taux_depart", [], ["Que faire en priorité ?", "Taux de départ par département"]),
+    "simulateur": ("part_risque", [], ["Qui accompagner en priorité ?", "Combien coûte un départ ?"]),
+    "demographie": ("effectif", ["age", "anciennete"], ["Effectif par tranche d'âge", "Âge moyen par grade"]),
+    "diversite": ("effectif", [("genre", "F", "femmes"), ("niveau_etude", "Bac+5", "Bac+5")], ["Part des femmes par grade", "Part des Bac+5 par département"]),
+    "tendances": ("effectif", ["arrivees", "taux_depart"], ["Évolution du taux de départ", "Évolution du salaire moyen"]),
+    "arrivees": ("arrivees", ["effectif"], ["Arrivées par département", "Les recrutements compensent-ils les départs ?"]),
+    "profil-departement": ("effectif", ["taux_depart", "salaire", "absenteisme", "engagement"],
+                           ["Taux de départ par grade", "Compare le salaire des hommes et des femmes"]),
+    "fiche-collaborateur": ("salaire", [], ["Pourquoi est-il à risque ?", "Quel est son salaire ?"]),
+    "salaires": ("salaire", ["salaire_median", "masse", "evolution_salaire"], ["Et par grade ?", "Quel poste est le mieux payé ?"]),
+    "equite-salariale": ("ecart_fh", ["salaire"], ["Et par grade ?", "Et par département ?"]),
+    "absenteisme": ("absenteisme", ["jours_abs", "abs_non_just"], ["Quel département est le plus absent ?", "Et par ancienneté ?"]),
+    "absences-departement": ("jours_abs", ["abs_non_just", "absenteisme"],
+                             ["Absences non justifiées par département", "Et par grade ?"]),
+    "performance": ("performance", ["engagement"], ["Et par département ?", "Engagement moyen par ancienneté"]),
+    "analyse-departs": ("taux_depart", ["nb_departs"], ["Quel département perd le plus de collaborateurs ?", "Et par contrat ?"]),
+    "caracteristiques-departs": ("taux_depart", ["nb_departs"], ["Quels profils partent le plus ?", "Et par tranche d'âge ?"]),
+    "anticipation": ("part_risque", ["nb_risque"], ["Le modèle de risque est-il fiable ?", "Et par département ?"]),
+    "qualite-donnees": ("effectif", [], ["Combien de données manquantes ?", "Le modèle de risque est-il fiable ?"]),
+}
 
-def trouver_question(texte):
-    t = _sans_accents(texte)
-    scores = []
-    for i, (q, _, mots, bonus) in enumerate(QUESTIONS):
-        sc = sum(2 for m in mots if m in t) + sum(1 for m in bonus if m in t)
-        scores.append((sc, -i))
-    meilleur = max(scores)
-    return -meilleur[1] if meilleur[0] > 0 else None
-
-
-FORMATS_MOTEUR = {"n": lambda v: nb(v), "pct": lambda v: pct(v), "pct2": lambda v: pct(v, 2),
-                  "fcfa": lambda v: f"{fcfa(v)} FCFA", "dec": lambda v: nb(v, 1)}
+FORMATS_MOTEUR = {"n": lambda v: nb(v), "pct": lambda v: pct(v + 0.0 if abs(v) >= .0005 else 0.0).replace("-", "−"),
+                  "pct2": lambda v: pct(v, 2), "fcfa": lambda v: f"{fcfa(v)} FCFA", "dec": lambda v: nb(v, 1), "dec2": lambda v: nb(v, 2)}
 ORDRES_MOTEUR = {"tranche_age": ORDRE_AGE, "tranche_anciennete": ORDRE_ANC, "periode": PERIODES,
                  "grade": ["G1", "G2", "G3", "G4", "G5"], "categorie_perf": ORDRE_PERF}
+SOMMES = {"masse", "effectif", "nb_departs", "arrivees", "nb_risque"}
+GROUPE_MIN = 5                    # un groupe plus petit pourrait révéler la situation d'une personne
 
 
-def repondre_moteur(question):
-    """Question libre → (texte, graphique, page) calculés sur les données, ou None si la mesure n'est pas reconnue."""
-    r = moteur.analyser(question, DF, PERIODES, PERIODES_HIST)
-    if r.mesure is None:
-        return None
-    m, f = r.mesure, FORMATS_MOTEUR[r.mesure.format]
-    res = moteur.calculer(r, DF, PERIODES, PERIODES_HIST, ORDRES_MOTEUR)
-    pour = f" ({', '.join(r.libelles_filtres)})" if r.libelles_filtres else ""
-    compris = [f"**{m.libelle}**"] + ([f"filtre : {', '.join(r.libelles_filtres)}"] if r.libelles_filtres else [])
+def note_ast(texte):
+    return f"<span class='note'>{texte}</span>"
+
+
+def donnees_moteur(r):
+    """Le niveau de risque n'existe qu'à la dernière date : il n'est ajouté que si la question le demande."""
+    if r.mesure is None or not r.mesure.actuel:
+        return DF
+    return DF[DF["jeu"] == "actuel"].merge(scores()[["id", "signale"]], on="id", how="left")
+
+
+def ecart_txt(m, a, b):
+    """Différence a − b, en points pour un pourcentage."""
+    d = a - b
+    signe = "+" if d >= 0 else "−"
+    if m.format in ("pct", "pct2"):
+        return f"{signe}{nb(abs(d) * 100, 2 if m.format == 'pct2' else 1)} point{'s' if abs(d) * 100 >= 2 else ''}"
+    return f"{signe}{FORMATS_MOTEUR[m.format](abs(d))}"
+
+
+NOMS_VALEURS = {"F": "Femmes", "M": "Hommes"}
+
+
+def nom_groupe(k):
+    """Libellé affiché d'un groupe (« <1 an » serait lu comme une balise HTML)."""
+    return NOMS_VALEURS.get(k, str(k)).replace("<", "&lt;").replace(">", "&gt;")
+
+
+def maj(t):
+    return t[:1].upper() + t[1:]
+
+
+def repondre_calcul(r):
+    """Requête comprise → (texte, graphique, page)."""
+    res = moteur.calculer(r, donnees_moteur(r), PERIODES, PERIODES_HIST, ORDRES_MOTEUR)
+    m = res["mesure"]
+    f = FORMATS_MOTEUR[m.format]
+    page = m.page or "demographie"
+    nominatif = auth.peut_voir_nominatif()
+    nom = f"part de {r.lib_numerateur}" if r.type == "part" else m.libelle
+    libs = r.libelles_filtres
+    compares = r.libelles.get(r.repartition[1]) if r.comparaison and r.repartition[1] in r.filtres else None
+    if compares:
+        libs = [v for c_, v in r.libelles.items() if c_ in r.filtres and c_ != r.repartition[1]]
+    pour = f" ({', '.join(libs)})" if libs else ""
+    quand = (" et ".join(res["periodes"]) if len(res["periodes"]) > 1 else
+             f"cohorte {res['periodes'][0]}" if m.departs else f"au {DATES_LIB[res['periodes'][0]]}")
+    compris = [f"<b>{nom}</b>"] + ([", ".join(libs + [compares] if compares else libs)] if libs or compares else ["toute l'entreprise"])
     if r.repartition:
         compris.append(f"par {r.repartition[0]}")
     if not r.repartition or r.repartition[1] != "periode":
-        compris.append(f"au {DATES_LIB[res['periode']]}")
-    lignes = ["<span class='note'>J'ai compris : " + " · ".join(compris) + "</span>"]
-    fig = None
+        compris.append(quand)
+    lignes, fig = [], None
     if r.repartition:
         serie, tailles = res["serie"], res["tailles"]
-        petits = [k for k in serie.index if tailles.get(k, 0) < 5]
-        serie = serie.drop(petits)
+        petits = [k for k in serie.index if tailles.get(k, 0) < GROUPE_MIN]
+        serie = serie.drop(petits).rename(index=nom_groupe)
+        tailles = tailles.rename(index=nom_groupe)
         if serie.empty:
-            return "\n\n".join(lignes + ["Aucun groupe assez grand (au moins 5 collaborateurs) pour répondre."]), None, m.page
-        if r.repartition[1] == "periode":
-            lignes.append(f"{m.libelle.capitalize()}{pour} : **{f(serie.iloc[0])}** en {serie.index[0]}, "
-                          f"**{f(serie.iloc[-1])}** en {serie.index[-1]}.")
-            fig = px.line(x=serie.index, y=serie.values, markers=True, title=f"{m.libelle.capitalize()}{pour}",
-                          text=[f(v) for v in serie.values])
-            fig.update_traces(line_color=JAUNE, line_width=3, textposition="top center")
-            fig.update_layout(xaxis_title=None, yaxis_visible=False,
-                              yaxis_range=[serie.min() - (serie.max() - serie.min()) * .15 - 1e-9,
-                                           serie.max() + (serie.max() - serie.min()) * .25 + 1e-9])
-        else:
-            haut, bas = serie.idxmax(), serie.idxmin()
-            premier, second = (bas, haut) if r.sens == "min" else (haut, bas)
-            mot1, mot2 = ("la plus faible", "la plus élevée") if r.sens == "min" else ("la plus élevée", "la plus faible")
-            lignes.append(f"**{premier}** a la valeur {mot1} : **{f(serie[premier])}** "
-                          f"({nb(tailles[premier])} collaborateurs). **{second}** a la valeur {mot2} : "
-                          f"**{f(serie[second])}**.")
-            ordonne = r.repartition[1] in ORDRES_MOTEUR
-            s_aff = serie if ordonne else serie.sort_values()
-            if ordonne:
-                fig = px.bar(x=s_aff.index, y=s_aff.values, text=[f(v) for v in s_aff.values],
-                             title=f"{m.libelle.capitalize()}{pour} par {r.repartition[0]}", color_discrete_sequence=[JAUNE])
-                fig.update_layout(xaxis_title=None, yaxis_visible=False)
+            lignes.append(f"Aucun groupe assez grand (au moins {GROUPE_MIN} collaborateurs) pour répondre.")
+        elif r.repartition[1] == "periode":
+            a, b = serie.iloc[0], serie.iloc[-1]
+            if len(serie) == 1:
+                lignes.append(f"Une seule période connue : **{f(a)}** en {serie.index[0]}.")
             else:
-                fig = px.bar(x=s_aff.values, y=s_aff.index, orientation="h", text=[f(v) for v in s_aff.values],
-                             title=f"{m.libelle.capitalize()}{pour} par {r.repartition[0]}", color_discrete_sequence=[JAUNE])
-                fig.update_layout(xaxis_visible=False, yaxis_title=None)
+                stable = abs(b - a) <= abs(a) * .02
+                rel = f" ({'+' if b >= a else '−'}{pct(abs(b / a - 1))})" if a > 0 and m.format not in ("pct", "pct2") else ""
+                sens = "stable" if stable else "en hausse" if b > a else "en baisse"
+                lignes.append(f"**{maj(nom)}{pour} : {sens}**, de **{f(a)}** en {serie.index[0]} à **{f(b)}** en "
+                              f"{serie.index[-1]}, soit {ecart_txt(m, b, a)}{rel}.")
+                if serie.idxmax() not in (serie.index[0], serie.index[-1]):
+                    lignes.append(f"Le point haut est en {serie.idxmax()} ({f(serie.max())}).")
+            fig = px.line(x=serie.index, y=serie.values, markers=True, title=f"{maj(nom)}{pour}", text=[f(v) for v in serie.values])
+            fig.update_traces(line_color=JAUNE, line_width=3, textposition="top center", cliponaxis=False)
+            ec = serie.max() - serie.min()
+            fig.update_layout(xaxis_title=None, yaxis_visible=False, xaxis_range=[-.4, len(serie) - .6],
+                              yaxis_range=[serie.min() - ec * .15 - 1e-9, serie.max() + ec * .25 + 1e-9])
+        else:
+            trie = serie.sort_values(ascending=r.sens == "min")
+            total = m.cle in SOMMES
+            part = (lambda k: f", soit {pct(serie[k] / serie.sum(), 0)}") if total and serie.sum() else (lambda k: "")
+            if r.seuil:
+                op, v = r.seuil
+                ok = trie[trie > v] if op == ">" else trie[trie < v]
+                titre = f"{'au-dessus' if op == '>' else 'en dessous'} de {pct(v)}"
+                lignes.append(f"**{len(ok)} sur {len(trie)}** {titre} : " + ", ".join(f"**{k}** ({f(x)})" for k, x in ok.items()) + "."
+                              if len(ok) else f"Aucun groupe {titre}.")
+            elif len(trie) == 1:
+                k = trie.index[0]
+                lignes.append(f"Un seul groupe est assez grand pour être affiché : **{k}**, **{f(trie.iloc[0])}** "
+                              f"({nb(tailles[k])} collaborateurs).")
+            elif len(trie) == 2:
+                (k1, v1), (k2, v2) = trie.items()
+                lignes.append(f"**{k1}** : **{f(v1)}** ({nb(tailles[k1])} collaborateurs). **{k2}** : **{f(v2)}** "
+                              f"({nb(tailles[k2])} collaborateurs). Écart : **{ecart_txt(m, v1, v2)}** pour {k1}.")
+            elif r.top or r.sens:
+                k = min(r.top or 3, len(trie))
+                lignes.append(f"Les {k} valeurs les plus {'faibles' if r.sens == 'min' else 'élevées'} : "
+                              + ", ".join(f"**{a}** ({f(v)}{part(a)})" for a, v in trie.head(k).items()) + ".")
+            else:
+                haut, bas = trie.index[0], trie.index[-1]
+                lignes.append(f"Le plus élevé : **{haut}**, **{f(serie[haut])}**{part(haut)}. Le plus faible : **{bas}**, "
+                              f"**{f(serie[bas])}**{part(bas)}.")
+            reduits = [k for k in dict.fromkeys([trie.index[0], trie.index[-1]]) if tailles[k] < 20]
+            if reduits and not total:
+                lignes.append(note_ast("Petit effectif, à lire avec prudence : "
+                                       + ", ".join(f"{k} ({nb(tailles[k])} collaborateurs)" for k in reduits) + "."))
+            if not total and m.cle != "ecart_fh":
+                ens = moteur.calculer(moteur.Requete(type=r.type, mesure=r.mesure, numerateur=r.numerateur, periode=r.periode),
+                                      donnees_moteur(r), PERIODES, PERIODES_HIST, ORDRES_MOTEUR)["valeur"]
+                lignes.append(f"Entreprise : {f(ens)}.")
+            ordonne = r.repartition[1] in ORDRES_MOTEUR
+            s_aff = serie if ordonne else trie.head(12).iloc[::-1]
+            titre = f"{maj(nom)}{pour} par {r.repartition[0]}" + (f" ({len(s_aff)} premiers)" if len(s_aff) < len(serie) else "")
+            txt = [f(v).replace(" FCFA", "") for v in s_aff.values]
+            fig = (px.bar(x=s_aff.index, y=s_aff.values, text=txt, title=titre, color_discrete_sequence=[JAUNE])
+                   .update_layout(xaxis_title=None, yaxis_visible=False) if ordonne else
+                   px.bar(x=s_aff.values, y=s_aff.index, orientation="h", text=txt, title=titre, color_discrete_sequence=[JAUNE])
+                   .update_layout(xaxis_visible=False, yaxis_title=None))
+        if len(serie) == 1:
+            fig = None                                    # une seule valeur : le graphique n'apporte rien
         if petits:
-            lignes.append(f"<span class='note'>Groupes de moins de 5 collaborateurs non affichés : {', '.join(petits)}.</span>")
+            lignes.append(note_ast(f"Groupes de moins de {GROUPE_MIN} collaborateurs non affichés : {', '.join(map(nom_groupe, petits))}."))
     else:
         v = res["valeur"]
-        if pd.isna(v) or res["n"] == 0:
+        if res["n"] == 0:
             lignes.append("Aucun collaborateur ne correspond à ces critères.")
+        elif res["n"] < GROUPE_MIN and not nominatif and m.cle != "effectif":
+            lignes.append(f"Moins de {GROUPE_MIN} collaborateurs correspondent à ces critères : je n'affiche pas le résultat, "
+                          "qui pourrait révéler une situation individuelle.")
+        elif pd.isna(v):
+            lignes.append("L'information n'est pas renseignée pour ce groupe, ou le groupe est trop petit.")
+        elif m.cle == "ecart_fh":
+            qui = "les hommes gagnent plus que les femmes" if v > 0 else "les femmes gagnent plus que les hommes"
+            lignes.append(f"En moyenne{pour}, {qui} : écart de **{pct(abs(v))}** du salaire des hommes.")
         else:
-            phrase = f"{m.libelle.capitalize()}{pour} : **{f(v)}**"
-            if m.cle not in ("effectif",):
+            phrase = f"{maj(nom)}{pour} : **{f(v)}**"
+            if m.cle not in SOMMES or (r.filtres and m.cle != "effectif" and len(res["periodes"]) == 1):
                 phrase += f" (sur {nb(res['n'])} collaborateurs)"
-            if "reference" in res and not pd.isna(res["reference"]):
-                if m.cle == "effectif" and res["reference"]:
-                    phrase += f", soit **{pct(v / res['reference'])}** de l'effectif total ({nb(res['reference'])})"
+            ref = res.get("reference")
+            if ref is not None and not pd.isna(ref) and ref:
+                if m.cle in SOMMES:
+                    phrase += f", soit **{pct(v / ref)}** du total de l'entreprise ({f(ref)})"
                 else:
-                    phrase += f", contre **{f(res['reference'])}** pour l'ensemble de l'entreprise"
+                    phrase += f", contre **{f(ref)}** pour l'entreprise ({ecart_txt(m, v, ref)})"
             lignes.append(phrase + ".")
-            if res["n"] < 10 and m.cle not in ("effectif", "nb_departs", "arrivees"):
-                lignes.append("<span class='note'>Attention : moins de 10 collaborateurs concernés, "
-                              "résultat à interpréter avec prudence.</span>")
-    lignes += [f"<span class='note'>{x}</span>" for x in r.remarques]
-    return "\n\n".join(lignes), fig, m.page
+            if res["n"] < 10 and m.cle not in SOMMES:
+                lignes.append(note_ast("Attention : moins de 10 collaborateurs, résultat à interpréter avec prudence."))
+    if m.cle == "ecart_fh":
+        lignes.append(note_ast("Positif : les hommes gagnent plus. Écart brut, sans tenir compte du grade ni de l'ancienneté : "
+                               "la page Équité salariale compare à grade égal."))
+    if r.inconnus:
+        lignes.append(note_ast("Attention, je n'ai pas tenu compte de : " + ", ".join(f"« {x} »" for x in r.inconnus) + "."))
+    lignes += [note_ast(x) for x in r.remarques + res["remarques"]]
+    lignes.append(note_ast("Calculé sur : " + " · ".join(compris)))
+    return "\n\n".join(lignes), fig, page
 
 
-def suggestions(question, n=3):
-    """Questions les plus proches (catalogue et exemples) pour une phrase non comprise."""
+def r_individu(r):
+    """Question sur une personne (fiche affichée ou identifiant cité) : profil DRH uniquement."""
+    if not auth.peut_voir_nominatif():
+        return "Les données individuelles sont réservées au profil DRH.", None, None
+    act, contrib = modele_risque()
+    if r.cle not in set(act["id"]):
+        return f"Je ne trouve pas le collaborateur **{r.cle}** dans l'effectif au {DATES_LIB[PERIODES[-1]]}.", None, None
+    k = act.index[act["id"] == r.cle][0]
+    p = act.loc[k]
+    pairs = act[act["grade"] == p["grade"]]
+    champs = {"salaire": ("Salaire mensuel", "salaire_mensuel", lambda v: f"{fcfa(v)} FCFA"),
+              "age": ("Âge", "age", lambda v: f"{nb(v)} ans"), "anciennete": ("Ancienneté", "anciennete", lambda v: f"{nb(v, 1)} ans"),
+              "jours_abs": ("Jours d'absence sur 6 mois", "jours_abs_6m", nb), "performance": ("Performance", "performance_actuelle", lambda v: nb(v, 1)),
+              "engagement": ("Engagement", "engagement_actuel", lambda v: nb(v, 1))}
+    cle = r.mesure.cle if r.mesure else None
+    cle = {"salaire_median": "salaire", "masse": "salaire", "absenteisme": "jours_abs", "abs_non_just": "jours_abs"}.get(cle, cle)
+
+    def ligne(c_):
+        lib, col, fm = champs[c_]
+        v = p[col]
+        return (f"{lib} : **{'non renseigné' if pd.isna(v) else fm(v)}** (médiane du grade {p['grade']} : {fm(pairs[col].median())})")
+    if cle in champs:
+        return f"**{p['id']}** · {ligne(cle)}.", None, "fiche-collaborateur"
+    signaux, nuances, _ = explication(contrib.loc[k], p, act)
+    txt = [f"**{p['id']}** · {p['poste']}, {p['departement']}, {p['grade']}, {p['contrat']}. Niveau de risque : "
+           f"**{p['niveau_risque'].lower()}**."]
+    if cle is None:
+        txt.append("\n".join(f"- {ligne(c_)}" for c_ in champs))
+    if signaux:
+        txt.append("Ce qui augmente le score : " + " ; ".join(f"**{s['famille']}** ({s['valeur']}, référence {s['reference']})" for s in signaux) + ".")
+    if nuances:
+        txt.append("Ce qui le nuance : " + " ; ".join(f"{s['famille']} ({s['valeur']})" for s in nuances) + ".")
+    txt.append(note_ast("Signal statistique à vérifier en entretien : ni une prédiction, ni un motif de décision défavorable."))
+    return "\n\n".join(txt), None, "fiche-collaborateur"
+
+
+def r_resume(ctx):
+    """Chiffres clés de la page affichée, avec ses réglages (période, département, filtre)."""
+    url = ctx.get("page")
+    if url not in PAGES_ASSISTANT:
+        return moteur_aide(), None, None
+    intro = maj(AIDE_PAGES.get(url, "").replace("**Cette page** : ", ""))
+    speciales = {"qualite-donnees": r_qualite, "recommandations": r_actions, "anticipation": r_priorites, "simulateur": r_cout_depart}
+    if url == "fiche-collaborateur":
+        return r_individu(moteur.Requete("individu", ctx.get("individu") or ""))
+    if url in speciales:
+        texte, fig, _ = speciales[url]()
+        return f"{intro}\n\n{texte}", fig, None
+    principale, autres, _ = PAGES_ASSISTANT[url]
+    puces, portee = [], []
+    for cle in [principale] + autres:
+        part = isinstance(cle, tuple)
+        m = moteur.Mesure("part", f"part de {cle[2]}", [], None, "pct") if part else moteur.PAR_CLE[cle]
+        f = FORMATS_MOTEUR[m.format]
+        connues = PERIODES_HIST if m.departs else PERIODES
+        per = ctx["periode"] if ctx.get("periode") in connues else connues[-1]
+        r = (moteur.Requete("part", numerateur={cle[0]: cle[1]}, lib_numerateur=cle[2], periode=per) if part else
+             moteur.Requete(mesure=m, periode=per))
+        if ctx.get("dep") not in (None, "Tous"):
+            r.filtres["departement"] = ctx["dep"]
+        if ctx.get("filtre"):
+            r.filtres[ctx["filtre"][0]] = ctx["filtre"][1]
+        portee = list(r.filtres.values())
+        res = moteur.calculer(r, DF, PERIODES, PERIODES_HIST, ORDRES_MOTEUR)
+        if pd.isna(res["valeur"]) or (res["n"] < GROUPE_MIN and not auth.peut_voir_nominatif()):
+            continue
+        ligne = f"{maj(m.libelle)} : **{f(res['valeur'])}**"
+        i = connues.index(per)
+        if i:
+            r.periode = connues[i - 1]
+            avant = moteur.calculer(r, DF, PERIODES, PERIODES_HIST, ORDRES_MOTEUR)["valeur"]
+            if not pd.isna(avant):
+                ligne += f", {ecart_txt(m, res['valeur'], avant)} par rapport à {connues[i - 1]}"
+        if r.filtres and m.cle not in SOMMES and not pd.isna(res["reference"]):
+            ligne += f" (entreprise : {f(res['reference'])})"
+        puces.append("- " + ligne + (f" · cohorte {per}" if m.departs and per != ctx.get("periode") else "") + ".")
+    if not portee and url != "tendances":
+        r = moteur.Requete(mesure=moteur.PAR_CLE[principale], periode=ctx.get("periode"), repartition=("département", "departement"))
+        s = moteur.calculer(r, DF, PERIODES, PERIODES_HIST, ORDRES_MOTEUR)["serie"]
+        if len(s):
+            f = FORMATS_MOTEUR[r.mesure.format]
+            puces.append(f"- Département le plus haut : **{s.idxmax()}** ({f(s.max())}) ; le plus bas : **{s.idxmin()}** ({f(s.min())}).")
+    texte = (f"{intro}\n\n**L'essentiel au {DATES_LIB[ctx.get('periode') or PERIODES[-1]]}**"
+             + (f" · {', '.join(portee)}" if portee else "") + "\n\n" + "\n".join(puces))
+    return texte, None, None
+
+
+def moteur_aide():
+    return ("Je calcule des réponses sur les effectifs, les salaires, l'absentéisme, la performance, les départs et le risque. "
+            "Combinez une **mesure** (taux de départ, salaire, absences, âge…), des **filtres** (DEP04, G3, CDD, femmes, Bouaké, "
+            "Bac+5, moins de 30 ans, technicien réseau, 2023 S1…) et une **comparaison** (par grade, DEP04 et DEP06, depuis 2022, "
+            "top 3 des villes…).\n\nVous pouvez enchaîner : « Taux de départ des CDD ? », puis « et par grade ? ». "
+            "« Résume cette page » donne l'essentiel, « C'est quoi le taux de départ ? » donne la définition.")
+
+
+def suggestions(question, r=None, url=None, n=3):
+    """Questions proches d'une phrase non comprise : même mesure d'abord, puis page affichée, puis ressemblance."""
     from difflib import SequenceMatcher
     q = moteur.normaliser(question)
-    candidats = [c for c, *_ in QUESTIONS] + moteur.EXEMPLES
-    mots = set(q.split())
-    def score(c):
-        cn = moteur.normaliser(c)
-        return SequenceMatcher(None, q, cn).ratio() + 0.15 * len(mots & set(cn.split()))
-    return sorted(candidats, key=score, reverse=True)[:n]
+    premieres = []
+    if r is not None and r.mesure is not None:
+        premieres = [f"{maj(r.mesure.libelle)} par {x}" for x in ("département", "grade", "ville")]
+    elif url in PAGES_ASSISTANT:
+        premieres = ["Résume cette page"] + PAGES_ASSISTANT[url][2]
+    candidats = [c_ for c_, _ in QUESTIONS] + moteur.EXEMPLES
+    score = {c_: SequenceMatcher(None, q, moteur.normaliser(c_)).ratio() for c_ in candidats}
+    candidats.sort(key=lambda c_: score[c_] if score[c_] >= .55 else 0, reverse=True)      # sinon : questions fréquentes, dans l'ordre
+    return list(dict.fromkeys(premieres + candidats))[:n]
 
 
-def poser(question):
-    st.session_state.setdefault("assistant_hist", []).append(question)
+def repondre(question, ctx, precedente=None):
+    """Question → {question, texte, fig, page, suggestions, requete, url} ; la réponse est gardée telle quelle dans l'historique."""
+    url = ctx.get("page")
+    directe = next((fn for q, fn in QUESTIONS if q == question), None)
+    r = moteur.Requete("catalogue") if directe else moteur.analyser(question, DF, PERIODES, PERIODES_HIST, ctx, precedente)
+    sug, fig, page = [], None, None
+    if directe:
+        texte, fig, page = directe()
+    elif r.type == "catalogue":
+        texte, fig, page = CATALOGUE[r.cle]()
+    elif r.type == "message":
+        texte = {"bonjour": "Bonjour. Posez-moi une question sur les données RH, ou demandez « Résume cette page ».",
+                 "merci": "Avec plaisir. Une autre question ?", "aide": moteur_aide()}[r.cle]
+        sug = suggestions(question, None, url) if r.cle != "merci" else []
+    elif r.type == "definition":
+        texte, page = f"**{maj(r.mesure.libelle)}** : {r.mesure.definition}", r.mesure.page
+        sug = [f"{maj(r.mesure.libelle)} par département"]
+    elif r.type == "resume":
+        texte, fig, page = r_resume(ctx)
+    elif r.type == "individu":
+        texte, fig, page = r_individu(r)
+    elif r.type == "inconnu":
+        texte = {"periode": " ".join(r.remarques) + " Je ne fais pas de prévision.",
+                 "lien": "Je ne mesure pas le lien entre deux indicateurs. Je peux comparer une mesure entre groupes, "
+                         "par exemple le taux de départ par catégorie de performance.",
+                 "groupe": "Je compare des groupes, pas des personnes. Précisez lesquels :"}.get(r.cle)
+        if texte is None:
+            texte = ("Je n'ai pas cette information : " + ", ".join(f"« {x} »" for x in r.inconnus) + " ne correspond à rien dans "
+                     "les données RH du dashboard. Vous pouvez demander :" if r.inconnus else
+                     "Je n'ai pas compris cette question. Vous pouvez demander :")
+        sug = ["Taux de départ par performance"] if r.cle == "lien" else suggestions(question, r, url)
+    else:
+        texte, fig, page = repondre_calcul(r)
+    return {"question": question, "texte": texte, "fig": fig, "page": page if page != url else None, "suggestions": sug,
+            "requete": r, "url": url}
+
+
+def contexte_page(url):
+    """Réglages de la page affichée, lus au moment de la question."""
+    if url not in PAGES_ASSISTANT:
+        return {}
+    ss, cle = st.session_state, st.session_state.get("_cle_page", "")
+    periodes = ss.get("_periodes_page") or []
+    dep = ss.get({"leave": "dep_leave", "pdep": "dep_profil"}.get(cle, f"dep_{cle}"), "Tous")
+    f = ss.get("filtre_clic")
+    return {"page": url, "mesure": PAGES_ASSISTANT[url][0], "dep": dep,
+            "periode": (ss.get(f"per_{cle}") or periodes[-1]) if periodes else None,
+            "filtre": (f["col"], f["val"]) if f and f["page"] == cle else None,
+            "individu": ss.get("fiche_id") if url == "fiche-collaborateur" else None}
+
+
+def poser(question, url=None):
+    question = (question or "").strip()[:300]
+    if not question:
+        return
+    hist = st.session_state.setdefault("assistant_hist", [])
+    precedente = hist[-1]["requete"] if hist and hist[-1]["url"] == url else None
+    hist.append(repondre(question, contexte_page(url), precedente))
+
+
+def poser_saisie(cle, url=None):
+    poser(st.session_state.get(cle), url)
+
+
+def effacer_conversation():
+    st.session_state["assistant_hist"] = []
+
+
+def fil_conversation(zone, url=None, hauteur=260):
+    """Messages échangés (même conversation dans le panneau et sur la page Assistant RH)."""
+    hist = st.session_state.setdefault("assistant_hist", [])
+    for i, h in enumerate(hist):
+        if zone == "panneau" and h["url"] in PAGE and (i == 0 or hist[i - 1]["url"] != h["url"]):
+            st.markdown(f"<div class='ast-page'>{PAGE[h['url']].title}</div>", unsafe_allow_html=True)
+        with st.chat_message("user", avatar=":material/person:"):
+            st.text(h["question"])
+        with st.chat_message("assistant", avatar=":material/insights:"):
+            st.markdown(h["texte"], unsafe_allow_html=True)
+            if h["fig"] is not None:
+                st.plotly_chart(fig_style(h["fig"], hauteur, len(h["fig"].data) > 1), width="stretch", config={"displayModeBar": False},
+                                key=f"ast-{zone}-fig-{i}")
+            if h["suggestions"] and i == len(hist) - 1:
+                for k, sug in enumerate(h["suggestions"]):
+                    st.button(sug, key=f"ast-{zone}-sug-{i}-{k}", on_click=poser, args=(sug, url),
+                              icon=":material/subdirectory_arrow_right:")
+            if h["page"] in PAGE and h["page"] != url:
+                st.page_link(PAGE[h["page"]], label=f"Ouvrir « {PAGE[h['page']].title} »", icon=":material/arrow_forward:")
 
 
 def p_assistant():
     en_tete(2, "Assistant RH", periodes=None, cle="assistant", avec_departement=False)
-    hist = st.session_state.setdefault("assistant_hist", [])
-    hist[:] = [h[0] if isinstance(h, tuple) else h for h in hist]          # ancien format (question, index)
     with st.chat_message("assistant", avatar=":material/insights:"):
-        st.markdown("Bonjour. Je réponds à vos questions sur les effectifs, les salaires, l'absentéisme, la performance et "
-                    f"les départs, à partir des données au **{DATES_LIB[PERIODES[-1]]}**. Chaque réponse est calculée "
-                    "directement sur les données du dashboard, sans service extérieur.\n\n"
-                    "Choisissez une question ci-dessous ou écrivez la vôtre en combinant une **mesure** (effectif, taux de "
-                    "départ, salaire, absentéisme, arrivées, âge, ancienneté, performance…), des **filtres** (DEP04, G3, "
-                    "CDD, femmes, Bouaké, 2023 S1, cadres, moins de 25 ans…) et une **répartition** (par grade, par "
-                    "période, quel département…).")
-    for i, question in enumerate(hist):
-        with st.chat_message("user", avatar=":material/person:"):
-            st.markdown(question)
-        with st.chat_message("assistant", avatar=":material/insights:"):
-            idx = next((k for k, (q, *_) in enumerate(QUESTIONS) if q == question), None)
-            reponse = None
-            if idx is not None:
-                reponse = QUESTIONS[idx][1]()
-            else:
-                reponse = repondre_moteur(question)
-                if reponse is None:
-                    idx = trouver_question(question)
-                    reponse = QUESTIONS[idx][1]() if idx is not None else None
-            if reponse is None:
-                st.markdown("Je n'ai pas compris cette question. Vouliez-vous dire :")
-                with st.container(horizontal=True):
-                    for k, sug in enumerate(suggestions(question)):
-                        st.button(sug, key=f"sug-{i}-{k}", on_click=poser, args=(sug,), icon=":material/subdirectory_arrow_right:")
-                continue
-            texte, fig, page = reponse
-            st.markdown(texte, unsafe_allow_html=True)
-            if fig is not None:
-                with carte(st):
-                    graphique(st, fig, 260, False, cliquable=False)
-            if page in PAGE:
-                st.page_link(PAGE[page], label=f"Ouvrir la page « {PAGE[page].title} »", icon=":material/arrow_forward:")
+        st.markdown(f"Bonjour. {moteur_aide()}\n\n" + note_ast(
+            f"Données au {DATES_LIB[PERIODES[-1]]}. Chaque réponse est calculée dans le dashboard, sans service extérieur. "
+            "Le bouton « Assistant » des pages d'analyse ouvre la même conversation, avec les réglages de la page."),
+            unsafe_allow_html=True)
+    fil_conversation("page")
+    hist = st.session_state["assistant_hist"]
     st.caption("Questions fréquentes")
-    choix = st.pills("Questions proposées", [q for q, *_ in QUESTIONS], key=f"q_assistant_{len(hist)}",
+    choix = st.pills("Questions proposées", [q for q, _ in QUESTIONS], key=f"q_assistant_{len(hist)}",
                      label_visibility="collapsed")
     st.caption("Exemples de questions libres")
     exemple = st.pills("Exemples", moteur.EXEMPLES, key=f"ex_assistant_{len(hist)}", label_visibility="collapsed")
     _, c2 = st.columns([6, 1], vertical_alignment="center")
-    texte = st.chat_input("Écrivez votre question, par exemple : taux de départ des CDD par grade")
-    if hist and c2.button("Effacer", icon=":material/delete_sweep:", width="stretch", type="tertiary"):
-        st.session_state["assistant_hist"] = []
+    texte = st.chat_input("Écrivez votre question, par exemple : taux de départ des CDD par grade", max_chars=300)
+    if hist:
+        c2.button("Effacer", icon=":material/delete_sweep:", width="stretch", type="tertiary", on_click=effacer_conversation)
+    if choix or exemple or texte:
+        poser(choix or exemple or texte)
         st.rerun()
-    question = choix or exemple or texte
-    if question:
-        hist.append(question)
-        st.rerun()
+
+
+CSS_PANNEAU = f"""<style>
+  .st-key-ast-bouton {{position: fixed; right: 20px; bottom: 74px; z-index: 1000; width: auto !important;}}
+  .st-key-ast-bouton button {{border-radius: 999px; padding: .6rem 1.15rem; box-shadow: 0 8px 24px rgba(0,0,0,.22);}}
+  .st-key-ast-panneau {{position: fixed; top: 68px; right: 14px; bottom: 60px; width: 420px !important; max-width: calc(100vw - 28px);
+      z-index: 1000; background: #fff; border: 1px solid #E6D9C4; border-radius: 16px; overflow: hidden; gap: 0 !important;
+      box-shadow: 0 18px 50px rgba(0,0,0,.20); display: flex; flex-direction: column; flex-wrap: nowrap;
+      animation: ast-entree .22s ease-out;}}
+  @keyframes ast-entree {{from {{transform: translateX(40px); opacity: 0;}} to {{transform: none; opacity: 1;}}}}
+  @media (prefers-reduced-motion: reduce) {{.st-key-ast-panneau {{animation: none;}}}}
+  .st-key-ast-tete {{background: #000; padding: 10px 10px 10px 16px; flex: 0 0 auto;}}
+  .ast-nom {{color: #fff; font-weight: 800; line-height: 1.2;}} .ast-nom b {{color: {ORANGE};}}
+  .ast-ctx {{color: #BDBDBD; font-size: .76rem; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}}
+  .st-key-ast-tete [data-testid="stHorizontalBlock"] {{flex-wrap: nowrap !important;}}
+  .st-key-ast-tete [data-testid="stColumn"] {{min-width: 0 !important; flex: 0 0 auto !important; width: auto !important;}}
+  .st-key-ast-tete [data-testid="stColumn"]:first-child {{flex: 1 1 0 !important;}}
+  .st-key-ast-tete button {{background: transparent !important; border: none !important; min-height: 2.2rem;}}
+  .st-key-ast-tete button, .st-key-ast-tete button * {{color: #fff !important;}}
+  .st-key-ast-tete button:hover, .st-key-ast-tete button:hover * {{color: {ORANGE} !important;}}
+  .st-key-ast-panneau > div:has(.st-key-ast-fil), .st-key-ast-fil {{flex: 1 1 0 !important; min-height: 0 !important;}}
+  .st-key-ast-fil {{padding: 14px 14px 6px 14px; height: auto !important; overflow-y: auto; border: none !important;}}
+  .st-key-ast-fil [data-testid="stChatMessage"] {{padding: 10px 12px; gap: 0; background: #FAF5EC; border-radius: 12px;}}
+  .st-key-ast-fil [data-testid="stChatMessage"] > :first-child {{display: none;}}
+  .st-key-ast-fil [data-testid="stChatMessage"]:has([data-testid="stText"]) {{background: #000; margin-left: 48px; width: auto;}}
+  .st-key-ast-fil [data-testid="stText"], .st-key-ast-fil [data-testid="stText"] * {{color: #fff !important; font-family: inherit;
+      white-space: pre-wrap;}}
+  .st-key-ast-fil [data-testid="stMarkdownContainer"] p, .st-key-ast-fil li {{font-size: .92rem;}}
+  .st-key-ast-fil .note {{color: #6B6B6B;}}
+  .st-key-ast-fil .stButton button {{text-align: left; justify-content: flex-start; border-radius: 10px;}}
+  .ast-page {{text-align: center; color: #6B6B6B; font-size: .74rem; font-weight: 600;}}
+  .st-key-ast-pied {{padding: 8px 12px 12px 12px; flex: 0 0 auto; border-top: 1px solid #EFE6D8;}}
+  /* écran large : la page se resserre pour rester lisible à côté du panneau */
+  @media (min-width: 1500px) {{
+    [data-testid="stMain"]:has(.st-key-ast-panneau) .block-container {{padding-right: 450px;}}
+  }}
+  @media (max-width: 640px) {{.st-key-ast-panneau {{left: 8px; right: 8px; width: auto !important; max-width: none;}}}}
+  @media print {{.st-key-ast-bouton, .st-key-ast-panneau {{display: none !important;}}}}
+</style>"""
+
+
+def ouvrir_assistant(ouvert):
+    st.session_state["ast_ouvert"] = ouvert
+
+
+@st.fragment
+def panneau_assistant(url):
+    """Bouton « Assistant » des pages d'analyse, et conversation à droite de l'écran.
+    Fragment : une question ne recalcule que la conversation, pas la page."""
+    st.markdown(CSS_PANNEAU, unsafe_allow_html=True)
+    if not st.session_state.get("ast_ouvert"):
+        with st.container(key="ast-bouton"):
+            st.button("Assistant", icon=":material/forum:", type="primary", key="ast-ouvrir", on_click=ouvrir_assistant, args=(True,),
+                      help="Poser une question sur cette page")
+        return
+    ctx = contexte_page(url)
+    portee = [PAGE[url].title]
+    if ctx["periode"]:
+        portee.append(ctx["periode"])
+    if url in ("absences-departement", "profil-departement"):
+        portee.append("département choisi")               # changé dans un autre fragment : relu à chaque question
+    elif ctx["dep"] != "Tous":
+        portee.append(ctx["dep"])
+    if ctx["filtre"]:
+        portee.append(ctx["filtre"][1])
+    hist = st.session_state.setdefault("assistant_hist", [])
+    with st.container(key="ast-panneau"):
+        with st.container(key="ast-tete"):
+            g, e, x = st.columns([6, 1, 1], vertical_alignment="center", gap="small")
+            g.markdown(f"<div class='ast-nom'><b>Assistant</b> RH</div><div class='ast-ctx'>{' · '.join(portee)}</div>",
+                       unsafe_allow_html=True)
+            if hist:
+                e.button("", icon=":material/delete_sweep:", key="ast-effacer", help="Effacer la conversation",
+                         on_click=effacer_conversation)
+            x.button("", icon=":material/close:", key="ast-fermer", help="Fermer", on_click=ouvrir_assistant, args=(False,))
+        with st.container(key="ast-fil", height=500, border=False):
+            fil_conversation("panneau", url, 230)
+            if not hist or hist[-1]["url"] != url:
+                st.markdown("Une question sur cette page ? Je tiens compte de sa période et de son département.")
+                for k, q in enumerate(["Résume cette page"] + PAGES_ASSISTANT[url][2]):
+                    st.button(q, key=f"ast-prop-{url}-{k}", on_click=poser, args=(q, url), width="stretch")
+        with st.container(key="ast-pied"):
+            st.chat_input("Votre question…", key="ast-saisie", max_chars=300, on_submit=poser_saisie, args=("ast-saisie", url))
 
 
 # ---------------------------------------------------------------------------
@@ -2943,3 +3320,5 @@ for r in REGISTRE_VISIBLE[4:]:
     SECTIONS.setdefault(r["section"], []).append(PAGE[r["url"]])
 COURANTE = st.navigation(SECTIONS, position="top")
 COURANTE.run()
+if COURANTE.url_path in PAGES_ASSISTANT:
+    panneau_assistant(COURANTE.url_path)

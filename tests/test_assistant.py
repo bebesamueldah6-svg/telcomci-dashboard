@@ -1,0 +1,103 @@
+"""Tests de l'Assistant RH (sans navigateur). Lancer depuis la racine du dépôt :  python -m pytest tests
+
+1. compréhension : chaque question de questions_assistant.py donne la requête attendue ;
+2. calcul : des réponses sont recalculées directement sur les données ;
+3. confidentialité : le profil Direction n'obtient aucune donnée individuelle.
+"""
+import re
+import sys
+import time
+from pathlib import Path
+
+import pytest
+import streamlit as st
+
+RACINE = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(RACINE / "dashboard"), str(RACINE / "tests")]
+import questions_assistant as jeu  # noqa: E402
+
+
+@pytest.fixture(scope="session")
+def app():
+    """Fonctions de app.py, chargées sans lancer la navigation (le bloc REGISTRE et la suite sont ignorés)."""
+    fichier = RACINE / "dashboard" / "app.py"
+    espace = {"__file__": str(fichier), "__name__": "app"}
+    exec(compile(fichier.read_text(encoding="utf-8").split("\nREGISTRE = [")[0], str(fichier), "exec"), espace)
+    return espace
+
+
+def role(nom):
+    st.session_state["utilisateur"] = {"identifiant": nom, "role": nom, "nom": nom, "depuis": time.time()}
+
+
+def contexte(app, c):
+    return dict(c, mesure=app["PAGES_ASSISTANT"][c["page"]][0]) if c else {}
+
+
+@pytest.mark.parametrize("question,ctx,attendu", jeu.REGLAGE + jeu.CONTROLE + jeu.NOUVELLES)
+def test_comprehension(app, question, ctx, attendu):
+    r = app["moteur"].analyser(question, app["DF"], app["PERIODES"], app["PERIODES_HIST"], contexte(app, ctx))
+    assert r.type == attendu["type"]
+    rep = r.repartition[1] if r.repartition else None
+    if r.type == "calcul":
+        assert (r.mesure.cle, r.filtres, rep, r.periode) == (attendu["m"], attendu["f"], attendu["r"], attendu["p"])
+    elif r.type == "part":
+        assert (r.numerateur, r.filtres, rep) == (attendu["f"], attendu["base"], attendu.get("r"))
+    elif r.type == "definition":
+        assert r.mesure.cle == attendu["m"]
+
+
+def reponse(app, question, ctx=None, precedente=None):
+    x = app["repondre"](question, contexte(app, ctx), precedente)
+    return x, x["texte"]
+
+
+def test_calculs(app):
+    role("drh")
+    d, pct, fcfa = app["DF"], app["pct"], app["fcfa"]
+    s2, s1 = d[d["periode"] == "2024 S2"], d[d["periode"] == "2024 S1"]
+    bk = s2[(s2["genre"] == "F") & (s2["ville_affectation"] == "Bouaké")]
+    connus = s2[s2["genre"].isin(["F", "M"])]
+    parts = connus.groupby("grade")["genre"].apply(lambda g: (g == "F").mean())
+    cdd = s1[s1["contrat"] == "CDD"]
+    for question, valeur in [
+        ("salaire moyen des femmes à Bouaké", fcfa(bk["salaire_mensuel"].mean())),
+        ("part des femmes par grade", pct(parts.max())),
+        ("part des femmes par grade", pct(parts.min())),
+        ("taux de départ des CDD", pct(cdd["target"].mean())),
+        ("combien de personnes de moins de 30 ans", str((s2["age"] < 30).sum())),
+        ("combien d'arrivées en 2023", str(d[d["periode"].isin(["2023 S1", "2023 S2"])]["arrivee"].sum())),
+    ]:
+        assert f"**{valeur}" in reponse(app, question)[1], question
+
+
+def test_questions_de_suite(app):
+    role("drh")
+    x, _ = reponse(app, "Taux de départ des CDD ?")
+    x, _ = reponse(app, "et par grade ?", None, x["requete"])
+    assert x["requete"].filtres == {"contrat": "CDD"} and x["requete"].repartition[1] == "grade"
+    x, _ = reponse(app, "et pour les femmes ?", None, x["requete"])
+    assert x["requete"].filtres == {"contrat": "CDD", "genre": "F"} and x["requete"].repartition[1] == "grade"
+
+
+def test_confidentialite_direction(app):
+    role("direction")
+    ident = app["scores"]()["id"].iloc[0]
+    assert "réservées au profil DRH" in reponse(app, f"salaire de {ident}")[1]
+    s2 = app["DF"][app["DF"]["periode"] == "2024 S2"]
+    g = s2.groupby(["poste", "ville_affectation"]).size()
+    poste, ville = g[g < 5].index[0]
+    texte = reponse(app, f"salaire moyen des {poste} à {ville}")[1]
+    assert "Moins de 5 collaborateurs" in texte and "FCFA" not in texte
+    for question, _ in app["QUESTIONS"]:
+        assert not re.search(r"OBS\d{6}", reponse(app, question)[1]), question
+
+
+def test_toutes_les_pages_ont_un_resume(app):
+    for nom in ("drh", "direction"):
+        role(nom)
+        for url, (_, _, questions) in app["PAGES_ASSISTANT"].items():
+            ctx = {"page": url, "periode": "2024 S2", "dep": "Tous", "individu": app["scores"]()["id"].iloc[0]}
+            for q in ["Résume cette page"] + questions:
+                x, texte = reponse(app, q, ctx)
+                assert texte and x["requete"].type != "inconnu", (url, q)
