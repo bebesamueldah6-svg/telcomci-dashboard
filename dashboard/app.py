@@ -921,11 +921,11 @@ def p_accueil():
     # sur la page anneau, on navigue uniquement par les titres autour du cercle : la barre du haut est masquée
     st.markdown("<style>[data-testid='stTopNavigation'], header nav, header [data-testid='stNavSection'] "
                 "{display:none !important;}</style>", unsafe_allow_html=True)
-    h1, h2 = st.columns([3, 1.6], vertical_alignment="center")
+    h1, h2 = st.columns([1.5, 1], vertical_alignment="center")
     h1.markdown("<div class='acc-marque'><b>TelcomCI</b> HR Analytics</div>"
-                "<div class='acc-sous'>Pilotage RH · choisissez un thème autour de l'anneau</div>", unsafe_allow_html=True)
+                "<div class='acc-sous'>Pilotage RH · choisissez un thème</div>", unsafe_allow_html=True)
     with h2:
-        a, b = st.columns([2.2, 1], vertical_alignment="center")
+        a, b = st.columns([1.5, 1], vertical_alignment="center")
         a.markdown(f"<div class='acc-user'><b>{u['nom']}</b><br>profil {auth.ROLES[u['role']]['libelle']}</div>",
                    unsafe_allow_html=True)
         b.button("Quitter", key="deco_accueil", icon=":material/logout:", on_click=auth.deconnecter, width="stretch")
@@ -978,11 +978,16 @@ def p_accueil():
             sect_de.append(nom)
         a = a1 + ECART
     RX, RY = 345, 300
+
+    def hausse(ang):
+        """Étiquettes proches de la verticale, en haut : remontées d'un rang pour ne pas recouvrir leurs voisines."""
+        return 30 if abs(np.cos(np.radians(ang))) < .25 and np.sin(np.radians(ang)) < 0 else 0
+
     for ang, nom in zip(angles, sect_de):
         if nom in replies:
             continue
         (x0, y0), (x1, y1) = pt(R + EP / 2 + 40, ang), (cx + (RX - 8) * np.cos(np.radians(ang)),
-                                                       cy + (RY - 8) * np.sin(np.radians(ang)))
+                                                       cy + (RY - 8) * np.sin(np.radians(ang)) - hausse(ang))
         coul = ORANGE if nom == "Turnover" else "#C8C8C8"
         svg.append(f"<line x1='{x0:.1f}' y1='{y0:.1f}' x2='{x1:.1f}' y2='{y1:.1f}' stroke='{coul}' stroke-width='1'/>"
                    f"<circle cx='{x1:.1f}' cy='{y1:.1f}' r='3' fill='{coul}'/>")
@@ -997,9 +1002,10 @@ def p_accueil():
 
     regles = []
     for i, (ang, nom, info) in enumerate(zip(angles, sect_de, infos)):
-        x, y = cx + RX * np.cos(np.radians(ang)), cy + RY * np.sin(np.radians(ang))
+        x, y = cx + RX * np.cos(np.radians(ang)), cy + RY * np.sin(np.radians(ang)) - hausse(ang)
         c = np.cos(np.radians(ang))
-        t = "translate(-50%,-50%)" if abs(c) < .12 else "translate(0,-50%)" if c > 0 else "translate(-100%,-50%)"
+        # centrée seulement juste à droite de la verticale : ailleurs, elle recouvrirait une voisine (DRH ou Direction)
+        t = "translate(-50%,-50%)" if 0 <= c < .12 else "translate(0,-50%)" if c > 0 else "translate(-100%,-50%)"
         regles.append(f".st-key-cercle-{i} {{left:{x:.0f}px; top:{y:.0f}px; transform:{t};}}"
                       f".st-key-cercle-{i} div[data-testid='stPageLink'] a::before {{content:'{info['numero']}';}}")
         if nom == "Turnover":
@@ -1025,7 +1031,8 @@ def p_accueil():
   .st-key-deco_accueil button {{border-radius: 999px; border-color: #DDD;}}
   .st-key-deco_accueil button:hover {{border-color: #000; color: #000;}}
   .st-key-cercle-zone {{position:relative; width:{L}px; height:{H}px !important; min-height:{H}px !important;
-                       margin:0 auto; display:block !important;}}
+                       max-width:none !important; flex-shrink:0; left:50%; transform:translateX(-50%);
+                       display:block !important;}}
   .st-key-cercle-svg {{position:absolute; left:0; top:0;}}
   div[class*="st-key-cercle-"]:not(.st-key-cercle-zone):not(.st-key-cercle-svg),
   div[class*="st-key-dom-"] {{position:absolute; width:max-content !important; z-index:2;}}
@@ -1042,6 +1049,17 @@ def p_accueil():
   .st-key-cercle-zone div[data-testid="stPageLink"] a:hover p,
   .st-key-cercle-zone div[data-testid="stPageLink"] a:hover span[data-testid="stIconMaterial"] {{color:#000 !important;}}
   .st-key-cercle-zone div[data-testid="stPageLink"] a:hover::before {{background:#000 !important; color:{ORANGE} !important;}}
+  /* l'anneau est réduit pour tenir dans la fenêtre ; sous 960 px, il laisse place à une liste de liens */
+  @media (max-width: 1300px) {{.st-key-cercle-zone {{zoom:.92;}}}}
+  @media (max-width: 1199px) {{.st-key-cercle-zone {{zoom:.82;}}}}
+  @media (max-width: 1069px) {{.st-key-cercle-zone {{zoom:.74;}}}}
+  @media (max-width: 959px) {{
+    .st-key-cercle-zone {{zoom:1; width:100% !important; height:auto !important; min-height:0 !important; left:0;
+         transform:none; display:grid !important; grid-template-columns:repeat(auto-fill, minmax(270px, 1fr)); gap:8px;}}
+    .st-key-cercle-svg, div[class*="st-key-dom-"] {{display:none !important;}}
+    .st-key-cercle-zone div[class*="st-key-cercle-"] {{position:static !important; transform:none !important;
+         width:100% !important;}}
+  }}
 </style>""", unsafe_allow_html=True)
 
     def basculer(nom):
@@ -2903,10 +2921,10 @@ REGISTRE = [
 if not auth.utilisateur():
     # Toutes les adresses mènent à la connexion : un lien partagé (page + réglages) est ainsi conservé,
     # et la page demandée s'ouvre directement une fois connecté.
-    connexion = [st.Page(auth.page_connexion, title="Connexion", icon=":material/lock:", url_path="connexion",
+    connexion = [st.Page(lambda: auth.page_connexion(len(REGISTRE)), title="Connexion", icon=":material/lock:", url_path="connexion",
                          default=True)]
-    connexion += [st.Page(lambda: auth.page_connexion(), title="Connexion", url_path=url) for _, _, _, url, _, _ in REGISTRE]
-    connexion += [st.Page(lambda: auth.page_connexion(), title="Connexion", url_path="accueil")]
+    connexion += [st.Page(lambda: auth.page_connexion(len(REGISTRE)), title="Connexion", url_path=url) for _, _, _, url, _, _ in REGISTRE]
+    connexion += [st.Page(lambda: auth.page_connexion(len(REGISTRE)), title="Connexion", url_path="accueil")]
     st.navigation(connexion, position="hidden").run()
     st.stop()
 
