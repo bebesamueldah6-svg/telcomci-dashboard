@@ -77,18 +77,18 @@ button[data-testid^="stBaseButton-primary"]:hover, button[data-testid^="stBaseBu
 </style>"""
 
 
-def page_connexion():
+def page_connexion(nb_analyses):
     st.markdown(CSS_CONNEXION, unsafe_allow_html=True)
     gauche, _, droite = st.columns([1.15, .12, .85], vertical_alignment="center")
     with gauche:
-        st.markdown("""<div class='cx-panneau'>
+        st.markdown(f"""<div class='cx-panneau'>
 <div class='cx-marque'><b>TelcomCI</b> HR Analytics</div>
 <div class='cx-contenu'><div class='cx-pastille'>Direction des Ressources Humaines</div>
 <div class='cx-accroche'>Pilotez vos effectifs.<br><span>Anticipez les départs.</span></div>
 <div class='cx-sous'>Effectifs, masse salariale, absentéisme, performance et turnover réunis dans un seul tableau de bord, mis à jour chaque semestre.</div>
 <div class='cx-chiffres'><div><div class='cx-v'>1 507</div><div class='cx-l'>collaborateurs</div></div>
 <div><div class='cx-v'>10</div><div class='cx-l'>départements</div></div>
-<div><div class='cx-v'>17</div><div class='cx-l'>analyses</div></div></div></div>
+<div><div class='cx-v'>{nb_analyses}</div><div class='cx-l'>analyses</div></div></div></div>
 <div class='cx-pied'>Données au 31/12/2024 · Projet MDSBDIA · INP-HB Yamoussoukro</div></div>""", unsafe_allow_html=True)
     with droite:
         st.markdown("<div class='cx-titre'>Connexion</div><div class='cx-st'>Choisissez votre profil pour accéder au tableau de bord</div>",
