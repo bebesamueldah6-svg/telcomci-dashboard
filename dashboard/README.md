@@ -38,41 +38,18 @@ Navigation en haut de page par domaine. L'accueil présente toutes les pages aut
 
 ## Connexion et rôles
 
-L'application demande une connexion. Deux profils de démonstration :
+La page d'entrée propose deux profils : un clic suffit pour entrer, sans mot de passe.
 
 | Profil | Accès |
 |---|---|
 | **DRH** | Toutes les pages, y compris la fiche collaborateur, la liste nominative d'anticipation et les exports nominatifs |
 | **Direction générale** | Indicateurs agrégés uniquement : pas de fiche collaborateur, pas de liste nominative, exports agrégés |
 
-Les restrictions sont appliquées côté serveur : une page réservée n'existe pas dans la navigation du profil Direction, même en tapant son adresse. La session expire après 2 heures, et 5 tentatives échouées bloquent la connexion pendant 60 secondes.
+Les restrictions sont appliquées côté serveur : une page réservée n'existe pas dans la navigation du profil Direction, même en tapant son adresse. La session expire après 2 heures.
 
-### Configurer les comptes (secrets)
+### Confidentialité
 
-Les mots de passe ne sont jamais stockés dans le dépôt. Seule une empreinte (PBKDF2-SHA256 salé) est placée dans les **secrets** Streamlit.
-
-1. Générer l'empreinte d'un mot de passe : `python dashboard/auth.py "mot de passe choisi"`
-2. Sur Streamlit Cloud : application → **Settings** → **Secrets**, coller :
-
-```toml
-[comptes.drh]
-role = "drh"
-nom = "Direction des Ressources Humaines"
-sel = "…"
-empreinte = "…"
-
-[comptes.direction]
-role = "direction"
-nom = "Direction générale"
-sel = "…"
-empreinte = "…"
-```
-
-3. En local : mettre le même contenu dans `.streamlit/secrets.toml` (exclu du dépôt par `.gitignore`).
-
-### Dépôt privé
-
-La connexion ne protège les données que si le dépôt GitHub est **privé** : sinon les fichiers CSV restent téléchargeables directement sur GitHub. GitHub → dépôt → **Settings** → **General** → **Danger Zone** → **Change visibility** → **Private**. Streamlit Community Cloud continue de déployer depuis un dépôt privé.
+Le choix du profil n'est pas une protection : toute personne disposant du lien peut entrer comme DRH et voir les données individuelles. Pour limiter l'accès, réserver l'application à des personnes invitées (Streamlit Cloud → application → **Settings** → **Sharing**) et garder le dépôt GitHub **privé**, sinon les fichiers CSV restent téléchargeables.
 
 ## Fichiers
 
@@ -82,7 +59,7 @@ dashboard/
 ├── preparation.py     # nettoyage, variables et modèle (identiques au notebook de modélisation)
 ├── anticipation.py    # niveaux de risque, validation temporelle, capacité, explications
 ├── qualite.py         # audit de qualité des données
-├── auth.py            # connexion, rôles, génération des empreintes
+├── auth.py            # page d'entrée, choix du profil, rôles
 ├── exports.py         # classeur Excel et synthèse PDF
 ├── requirements.txt   # dépendances
 └── README.md
@@ -94,7 +71,7 @@ Le modèle est réentraîné au démarrage (quelques secondes, mis en cache ensu
 
 ## Lancer en local
 
-Depuis la racine du dépôt, après avoir créé `.streamlit/secrets.toml` :
+Depuis la racine du dépôt :
 
 ```bash
 pip install -r dashboard/requirements.txt
@@ -104,8 +81,7 @@ streamlit run dashboard/app.py
 ## Déployer sur Streamlit Community Cloud
 
 1. Sur https://share.streamlit.io : **Create app** → dépôt, branche `main`, fichier `dashboard/app.py`.
-2. Avant ou juste après le déploiement : **Settings** → **Secrets** → coller les comptes (voir ci-dessus).
-3. Les mises à jour poussées sur `main` sont redéployées automatiquement.
+2. Les mises à jour poussées sur `main` sont redéployées automatiquement.
 
 ## Usage des outils d'IA
 
