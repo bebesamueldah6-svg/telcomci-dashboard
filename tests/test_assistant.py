@@ -143,3 +143,9 @@ def test_banque_et_test_separes():
     from assistant import normaliser
     apprises = {normaliser(p) for v in PHRASES.values() for p in v}
     assert not [q for q, _, _ in QUESTIONS if normaliser(q) in apprises]
+
+
+def test_dependances_identiques():
+    """Streamlit Cloud lit dashboard/requirements.txt : il doit contenir tout ce que liste celui de la racine."""
+    lire = lambda f: {x.strip() for x in f.read_text(encoding="utf-8").splitlines() if x.strip() and not x.startswith("#")}  # noqa: E731
+    assert lire(RACINE / "requirements.txt") <= lire(RACINE / "dashboard" / "requirements.txt")
