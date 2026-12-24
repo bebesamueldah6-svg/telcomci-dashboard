@@ -72,6 +72,7 @@ dashboard/
 ├── anticipation.py    # niveaux de risque, validation temporelle, capacité, explications
 ├── qualite.py         # audit de qualité des données
 ├── assistant.py       # moteur de questions de l'Assistant RH (règles)
+├── chiffres_animes.html  # défilement des chiffres clés jusqu'à leur valeur
 ├── nlp_assistant.py   # couche sémantique de l'assistant (modèle dans modele_e5/)
 ├── phrases_assistant.py  # phrases d'apprentissage de cette couche
 ├── auth.py            # page d'entrée, choix du profil, rôles

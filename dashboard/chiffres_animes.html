@@ -1,0 +1,85 @@
+<script>
+/* Chiffres clés animés : chaque valeur défile de 0 (ou de l'ancienne valeur) jusqu'à la valeur calculée par Python.
+   Le texte d'origine est toujours remis à l'identique à la fin : l'animation ne modifie aucun résultat. */
+(() => {
+  if (window.__chiffresAnimes) return;                        // une seule installation par onglet
+  window.__chiffresAnimes = true;
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+
+  const CIBLES = ".valeur, .valeur > span, .indic-val, .cx-v";
+  const DUREE = 1100;
+  // signe éventuel, nombre à la française, puis unité sans chiffre : « 7,5 % », « 1 507 », « 1,17 Md »
+  const NOMBRE = /^(\s*[+\-−≈]?\s*)(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+)(?:,(\d+))?([^\d]*)$/;
+  const etats = new WeakMap();                                // nœud texte -> {fin, valeur, ecrit, cadre}
+
+  const lireUn = (texte) => {
+    const m = NOMBRE.exec(texte);
+    if (!m || (!m[3] && /^(19|20)\d\d$/.test(m[2]) && !m[4].trim())) return null;      // une année ne défile pas
+    const separateur = (/[ \u00a0\u202f]/.exec(m[2]) || [" "])[0];
+    const signe = /[-−]/.test(m[1]) ? -1 : 1;
+    return {avant: m[1], apres: m[4], decimales: (m[3] || "").length, separateur, groupe: m[2].length > 3 && /\D/.test(m[2]),
+            signe, valeur: parseFloat(m[2].replace(/\D/g, "") + "." + (m[3] || "0"))};
+  };
+  // une valeur, ou plusieurs séparées par « → » ou « · » (« 63 → 54 », « 45 % · 54 % »)
+  const lire = (texte) => {
+    const morceaux = texte.split(/(\s*[→·]\s*)/), nombres = morceaux.map((t, i) => i % 2 ? t : lireUn(t));
+    return nombres.every(Boolean) ? nombres : null;
+  };
+  const ecrireUn = (n, v) => {
+    let [entier, dec] = v.toFixed(n.decimales).split(".");
+    if (n.groupe) entier = entier.replace(/\B(?=(\d{3})+$)/g, n.separateur);
+    return n.avant + entier + (dec ? "," + dec : "") + n.apres;
+  };
+
+  function animer(noeud, depart) {
+    const fin = noeud.nodeValue, n = lire(fin);
+    if (!n || document.hidden) { etats.set(noeud, {fin, ecrit: fin}); return; }
+    const e = {fin, ecrit: fin};
+    const avant = n.map((x, i) => typeof x === "string" ? x : depart && depart.length === n.length ? depart[i].valeur : 0);
+    const etape = (k) => n.map((x, i) => typeof x === "string" ? x : ecrireUn(x, avant[i] + (x.valeur - avant[i]) * k)).join("");
+    etats.set(noeud, e);
+    const poser = (t) => { e.ecrit = t; noeud.nodeValue = t; };
+    const finir = () => { if (etats.get(noeud) === e && noeud.nodeValue === e.ecrit) poser(fin); };
+    let debut = null;
+    const pas = (t) => {
+      if (etats.get(noeud) !== e || noeud.nodeValue !== e.ecrit) return;        // Streamlit a mis une nouvelle valeur
+      if (debut === null) debut = t;
+      const x = Math.min(1, (t - debut) / DUREE), k = 1 - Math.pow(1 - x, 3);
+      if (x >= 1) return finir();
+      poser(etape(k));
+      requestAnimationFrame(pas);
+    };
+    poser(etape(0));
+    requestAnimationFrame(pas);
+    setTimeout(finir, DUREE + 600);                           // onglet mis en arrière-plan : la valeur exacte est garantie
+  }
+
+  const visibles = new IntersectionObserver((vus) => {
+    for (const v of vus) if (v.isIntersecting) {
+      visibles.unobserve(v.target);
+      const noeud = v.target.firstChild;
+      if (noeud && noeud.nodeType === 3 && !etats.has(noeud)) animer(noeud);
+    }
+  });
+  const suivre = (el) => {
+    if (el.childNodes.length !== 1 || el.firstChild.nodeType !== 3 || etats.has(el.firstChild)) return;
+    const r = el.getBoundingClientRect();
+    if (r.height && r.top < innerHeight && r.bottom > 0) animer(el.firstChild);         // avant le premier affichage : pas de saut
+    else visibles.observe(el);                                                             // plus bas : au moment du défilement
+  };
+  const parcourir = (racine) => {
+    if (racine.nodeType !== 1) return;
+    if (racine.matches(CIBLES)) suivre(racine);
+    racine.querySelectorAll(CIBLES).forEach(suivre);
+  };
+  new MutationObserver((changements) => {
+    for (const c of changements) {
+      if (c.type === "characterData") {
+        const e = etats.get(c.target);
+        if (e && c.target.nodeValue !== e.ecrit) animer(c.target, lire(e.fin));  // filtre changé : de l'ancienne à la nouvelle
+      } else c.addedNodes.forEach((x) => x.nodeType === 3 && x.parentElement?.matches(CIBLES) ? suivre(x.parentElement) : parcourir(x));
+    }
+  }).observe(document.body, {childList: true, subtree: true, characterData: true});
+  parcourir(document.body);
+})();
+</script>

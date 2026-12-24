@@ -3333,7 +3333,16 @@ REGISTRE = [
     ("Données", "Exports", p_exports, "exports", "download", False),
 ]
 
+def animer_chiffres():
+    """Fait défiler les chiffres clés jusqu'à leur valeur (script commun à toutes les pages)."""
+    with st.container(key="chiffres-animes"):
+        st.html(Path(__file__).resolve().parent / "chiffres_animes.html", unsafe_allow_javascript=True)
+    st.html("<style>[data-testid='stLayoutWrapper']:has(> .st-key-chiffres-animes) {display: none;}"
+            ".valeur, .indic-val, .cx-v {font-variant-numeric: tabular-nums;}</style>")
+
+
 if not auth.utilisateur():
+    animer_chiffres()
     # Toutes les adresses mènent à la connexion : un lien partagé (page + réglages) est ainsi conservé,
     # et la page demandée s'ouvre directement une fois connecté.
     connexion = [st.Page(lambda: auth.page_connexion(len(REGISTRE)), title="Connexion", icon=":material/lock:", url_path="connexion",
@@ -3357,6 +3366,7 @@ SECTIONS = {"": [ACCUEIL, PAGE["vue-ensemble"], PAGE["recommandations"], PAGE["s
 for r in (x for x in REGISTRE_VISIBLE if x["section"] != "Pilotage"):
     SECTIONS.setdefault(r["section"], []).append(PAGE[r["url"]])
 COURANTE = st.navigation(SECTIONS, position="top")
+animer_chiffres()
 COURANTE.run()
 if COURANTE.url_path in PAGES_ASSISTANT:
     panneau_assistant(COURANTE.url_path)
