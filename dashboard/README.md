@@ -31,7 +31,7 @@ Navigation en haut de page par domaine. L'accueil présente toutes les pages aut
 
 ### Assistant RH
 
-- Un bouton **Assistant** apparaît en bas à droite des pages d'analyse. Il ouvre une conversation à droite de l'écran, qui tient compte de la page : mesure principale, période, département et filtre par clic. La page « Assistant RH » affiche la même conversation en grand.
+- Un bouton **Assistant** apparaît en bas à droite des pages d'analyse. Il ouvre une conversation à droite de l'écran, qui tient compte de la page : mesure principale, période, département et filtre par clic. L'icône ampoule du panneau donne les questions fréquentes et des exemples.
 - Il comprend une mesure, des filtres, une comparaison ou une évolution, les questions de suite (« et par grade ? »), les demandes de définition et « Résume cette page ». Les fautes de frappe courantes sont corrigées.
 - Chaque réponse indique le périmètre calculé. Un mot important inconnu n'est jamais ignoré : l'assistant dit qu'il n'a pas l'information.
 - Aucune IA externe : les réponses sont calculées par des règles (`assistant.py`), aucune donnée ne quitte l'application.

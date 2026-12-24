@@ -1,6 +1,6 @@
 """Questions de référence de l'Assistant RH : (question, contexte, réponse attendue).
 
-Contexte : page affichée au moment de la question (None = page Assistant).
+Contexte : page affichée au moment de la question (None = aucun réglage de page).
 Attendu : type de réponse, puis mesure (m), filtres (f), répartition (r), période (p) quand ils s'appliquent.
 """
 SAL = {"page": "salaires", "periode": "2024 S2", "dep": "DEP04"}

@@ -699,8 +699,6 @@ AIDE_COMMUNE = """**Comment lire cette page**
 
 AIDE_PAGES = {
     "vue-ensemble": "**Cette page** : les grands équilibres (effectif, diversité, recrutements, départs) en un coup d'œil.",
-    "assistant": "**Cette page** : questions libres et questions fréquentes. Les réponses sont calculées sur les données, sans IA "
-                 "externe : aucune donnée ne quitte le dashboard.",
     "recommandations": "**Cette page** : plan d'action établi par des règles explicites (turnover nettement au-dessus "
                        "de la moyenne, salaires sous 90 % de la référence, profils performants peu engagés, "
                        "absentéisme élevé, écart F/H, évaluations manquantes). Identique au bilan PDF.",
@@ -2974,11 +2972,11 @@ def effacer_conversation():
     st.session_state["assistant_hist"] = []
 
 
-def fil_conversation(zone, url=None, hauteur=260):
-    """Messages échangés (même conversation dans le panneau et sur la page Assistant RH)."""
+def fil_conversation(url, hauteur=230):
+    """Messages échangés dans le panneau, page par page."""
     hist = st.session_state.setdefault("assistant_hist", [])
     for i, h in enumerate(hist):
-        if zone == "panneau" and h["url"] in PAGE and (i == 0 or hist[i - 1]["url"] != h["url"]):
+        if h["url"] in PAGE and (i == 0 or hist[i - 1]["url"] != h["url"]):
             st.markdown(f"<div class='ast-page'>{PAGE[h['url']].title}</div>", unsafe_allow_html=True)
         with st.chat_message("user", avatar=":material/person:"):
             st.text(h["question"])
@@ -2986,36 +2984,13 @@ def fil_conversation(zone, url=None, hauteur=260):
             st.markdown(h["texte"], unsafe_allow_html=True)
             if h["fig"] is not None:
                 st.plotly_chart(fig_style(h["fig"], hauteur, len(h["fig"].data) > 1), width="stretch", config={"displayModeBar": False},
-                                key=f"ast-{zone}-fig-{i}")
+                                key=f"ast-fig-{i}")
             if h["suggestions"] and i == len(hist) - 1:
                 for k, sug in enumerate(h["suggestions"]):
-                    st.button(sug, key=f"ast-{zone}-sug-{i}-{k}", on_click=poser, args=(sug, url),
+                    st.button(sug, key=f"ast-sug-{i}-{k}", on_click=poser, args=(sug, url),
                               icon=":material/subdirectory_arrow_right:")
             if h["page"] in PAGE and h["page"] != url:
                 st.page_link(PAGE[h["page"]], label=f"Ouvrir « {PAGE[h['page']].title} »", icon=":material/arrow_forward:")
-
-
-def p_assistant():
-    en_tete(2, "Assistant RH", periodes=None, cle="assistant", avec_departement=False)
-    with st.chat_message("assistant", avatar=":material/insights:"):
-        st.markdown(f"Bonjour. {moteur_aide()}\n\n" + note_ast(
-            f"Données au {DATES_LIB[PERIODES[-1]]}. Chaque réponse est calculée dans le dashboard, sans service extérieur. "
-            "Le bouton « Assistant » des pages d'analyse ouvre la même conversation, avec les réglages de la page."),
-            unsafe_allow_html=True)
-    fil_conversation("page")
-    hist = st.session_state["assistant_hist"]
-    st.caption("Questions fréquentes")
-    choix = st.pills("Questions proposées", [q for q, _ in QUESTIONS], key=f"q_assistant_{len(hist)}",
-                     label_visibility="collapsed")
-    st.caption("Exemples de questions libres")
-    exemple = st.pills("Exemples", moteur.EXEMPLES, key=f"ex_assistant_{len(hist)}", label_visibility="collapsed")
-    _, c2 = st.columns([6, 1], vertical_alignment="center")
-    texte = st.chat_input("Écrivez votre question, par exemple : taux de départ des CDD par grade", max_chars=300)
-    if hist:
-        c2.button("Effacer", icon=":material/delete_sweep:", width="stretch", type="tertiary", on_click=effacer_conversation)
-    if choix or exemple or texte:
-        poser(choix or exemple or texte)
-        st.rerun()
 
 
 CSS_PANNEAU = f"""<style>
@@ -3084,15 +3059,22 @@ def panneau_assistant(url):
     hist = st.session_state.setdefault("assistant_hist", [])
     with st.container(key="ast-panneau"):
         with st.container(key="ast-tete"):
-            g, e, x = st.columns([6, 1, 1], vertical_alignment="center", gap="small")
+            g, i, e, x = st.columns([6, 1, 1, 1], vertical_alignment="center", gap="small")
             g.markdown(f"<div class='ast-nom'><b>Assistant</b> RH</div><div class='ast-ctx'>{' · '.join(portee)}</div>",
                        unsafe_allow_html=True)
+            with i.popover("", icon=":material/lightbulb:", key=f"ast-idees-{len(hist)}", help="Questions fréquentes et exemples"):
+                st.caption("Questions fréquentes")
+                for k, (q, _) in enumerate(QUESTIONS):
+                    st.button(q, key=f"ast-freq-{k}", type="tertiary", on_click=poser, args=(q, url))
+                st.caption("Exemples de questions libres")
+                for k, q in enumerate(moteur.EXEMPLES):
+                    st.button(q, key=f"ast-ex-{k}", type="tertiary", on_click=poser, args=(q, url))
             if hist:
                 e.button("", icon=":material/delete_sweep:", key="ast-effacer", help="Effacer la conversation",
                          on_click=effacer_conversation)
             x.button("", icon=":material/close:", key="ast-fermer", help="Fermer", on_click=ouvrir_assistant, args=(False,))
         with st.container(key="ast-fil", height=500, border=False):
-            fil_conversation("panneau", url, 230)
+            fil_conversation(url)
             if not hist or hist[-1]["url"] != url:
                 st.markdown("Une question sur cette page ? Je tiens compte de sa période et de son département.")
                 for k, q in enumerate(["Résume cette page"] + PAGES_ASSISTANT[url][2]):
@@ -3274,7 +3256,6 @@ def p_simulateur():
 REGISTRE = [
     # (section, titre, fonction, url, icône, réservé au profil nominatif)
     ("Pilotage", "Vue d'ensemble RH", p_vue_ensemble, "vue-ensemble", "dashboard", False),
-    ("Pilotage", "Assistant RH", p_assistant, "assistant", "forum", False),
     ("Pilotage", "Recommandations", p_recommandations, "recommandations", "checklist", False),
     ("Pilotage", "Simulateur d'actions", p_simulateur, "simulateur", "calculate", False),
     ("Effectifs", "Analyse démographique", p_demographie, "demographie", "groups", False),
@@ -3315,8 +3296,8 @@ PAGE = {r["url"]: st.Page(r["fn"], title=r["titre"], icon=f":material/{r['icone'
         for r in REGISTRE_VISIBLE}
 ACCUEIL = st.Page(p_accueil, title="Accueil", icon=":material/home:", url_path="accueil", default=True)
 ORDRE = [ACCUEIL] + [PAGE[r["url"]] for r in REGISTRE_VISIBLE]
-SECTIONS = {"": [ACCUEIL, PAGE["vue-ensemble"], PAGE["assistant"], PAGE["recommandations"], PAGE["simulateur"]]}
-for r in REGISTRE_VISIBLE[4:]:
+SECTIONS = {"": [ACCUEIL, PAGE["vue-ensemble"], PAGE["recommandations"], PAGE["simulateur"]]}
+for r in (x for x in REGISTRE_VISIBLE if x["section"] != "Pilotage"):
     SECTIONS.setdefault(r["section"], []).append(PAGE[r["url"]])
 COURANTE = st.navigation(SECTIONS, position="top")
 COURANTE.run()
