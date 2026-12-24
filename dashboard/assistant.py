@@ -92,7 +92,7 @@ MESURES = [
     Mesure("absenteisme", "taux d'absentéisme", ["absent", "absence", "malad"],
            lambda d: d["taux_absenteisme"].mean(), "pct2", page="absenteisme",
            definition="jours d'absence sur 6 mois ÷ 130 jours ouvrés, en moyenne sur les collaborateurs."),
-    Mesure("arrivees", "nombre d'arrivées", ["arrive", "recrut", "embauch", "nouveaux", "nouvelles", "entrees"],
+    Mesure("arrivees", "nombre d'arrivées", ["arrive", r"(?:a|ont|avons|avez) (?:\w+ )?engage", "recrut", "embauch", "nouveaux", "nouvelles", "entrees"],
            lambda d: d["arrivee"].sum(), "n", flux=True, page="arrivees",
            definition="collaborateurs embauchés dans les 6 mois précédant la date de référence."),
     Mesure("performance", "note de performance moyenne", ["performan", "evaluation", r"notes?\b"],
@@ -184,6 +184,7 @@ class Requete:
     periode: str | None = None
     plage: tuple | None = None                             # (première, dernière) période pour une évolution
     annee: str | None = None                               # année entière demandée
+    generique: bool = False                                # « combien » sans objet reconnu : effectif supposé
     inconnus: list = field(default_factory=list)
     remarques: list = field(default_factory=list)
 
@@ -403,12 +404,34 @@ def _repartition(t):
     return None
 
 
-def analyser(question, df, periodes, periodes_hist, contexte=None, precedente=None):
+def epurer(question, df, periodes):
+    """Question sans ses filtres, sa répartition ni sa période, que les règles lisent mieux que le modèle sémantique.
+
+    « assiduité par grade au DEP04 » → « assiduite ». Le genre reste : il distingue l'écart salarial du salaire."""
+    t = " " + re.sub(r"\s+", " ", re.sub(r"[?!.;:«»\"()]", " ", normaliser(question))) + " "
+    genre = [(m.start(), m.end(), m.group()) for m in re.finditer(r"\b(?:femmes?|hommes?)\b", t)]
+    _, reste = _filtres(t, df)
+    for a, b, mot in genre:
+        reste = reste[:a] + mot + reste[b:]
+    reste = _periodes(reste, Requete(), periodes)
+    noms = "|".join(re.escape(x) for _, _, ms in REPARTITIONS for x in ms)
+    reste = re.sub(rf"\b(?:par|selon|suivant|chaque) (?:le |la |les |l')?(?:type de |niveau de )?(?:{noms})s?\b", " ", reste)
+    vide = r"(?:\b(?:au|aux|a|a la|du|de|des|dans|chez|les|le|la|un|une|en|pour|dans le|dans la)\s+)+"
+    reste = re.sub(rf"{vide}(?=\s|$)(?=\s{{2,}}|\s*$)", " ", reste)
+    propre = re.sub(r"\s+", " ", reste).strip()
+    return propre if len(propre) > 3 else normaliser(question)
+
+
+def analyser(question, df, periodes, periodes_hist, contexte=None, precedente=None, lecture=None):
     """Transforme la phrase en requête structurée.
 
     contexte : réglages de la page affichée {"page", "mesure", "periode", "dep", "filtre": (colonne, valeur), "individu"}.
     precedente : requête précédente de la conversation, pour les questions de suite.
+    lecture : mesure ou réponse du catalogue choisie par l'utilisateur après « Vouliez-vous dire… ? » ; elle l'emporte sur
+        les mots de la question, dont on garde les filtres, la répartition et la période.
     """
+    if lecture is not None and lecture not in PAR_CLE:
+        return Requete("catalogue", lecture)
     ctx = contexte or {}
     postes = {_singulier(m) for p in df["poste"].dropna().unique() for m in normaliser(p).split()}
     villes = {m for v in df["ville_affectation"].dropna().unique() for m in re.split(r"[- ]", normaliser(v))}
@@ -420,12 +443,12 @@ def analyser(question, df, periodes, periodes_hist, contexte=None, precedente=No
     r = Requete()
 
     # --- salutations, aide, remerciements
-    nu = re.sub(rf"\b(?:{SALUTATIONS})\b", "", t).strip(" ,")
+    nu = "-" if lecture else re.sub(rf"\b(?:{SALUTATIONS})\b", "", t).strip(" ,")
     if not nu:
         return Requete("message", "bonjour")
     if re.fullmatch(r"(?:ok |super |tres bien |parfait |d'accord )*(?:merci\b.*|ok|super|parfait|d'accord)", nu):
         return Requete("message", "merci")
-    if re.search(AIDE, t):
+    if lecture is None and re.search(AIDE, t):
         return Requete("message", "aide")
 
     # --- identifiant d'un collaborateur, ou « son salaire » sur la fiche
@@ -477,28 +500,38 @@ def analyser(question, df, periodes, periodes_hist, contexte=None, precedente=No
             r.repartition = None
 
     # --- mots importants non reconnus
-    r.inconnus = [m for m in dict.fromkeys(_mots(reste)) if not _connu(m, lexique)
+    # un mot de poste resté seul (« clients ») n'a pas été reconnu comme poste : il est inconnu
+    r.inconnus = [m for m in dict.fromkeys(_mots(reste)) if not _connu(m, lexique - postes)
                   and not re.search(rf"{RESUME}|{DEFINITION}", m)]
+
+    if lecture:
+        combien = re.search(GENERIQUES, t) is not None
+        r.mesure = PAR_CLE[{"taux_depart": "nb_departs", "part_risque": "nb_risque"}.get(lecture, lecture) if combien else lecture]
+        r.inconnus, generique = [], False
+        if lecture == "ecart_fh":
+            trouves = [x for x in trouves if x[1] != "genre"]
 
     # une année sans données, un lien entre deux mesures, ou un complément inconnu (« salaire de Konan ») : ne pas répondre à côté
     if any(x.startswith(("Pas de données", "Les données vont")) for x in r.remarques) and not (r.periode or r.plage):
         return Requete("inconnu", "periode", remarques=r.remarques)
-    if re.search(r"\b(?:lien|relation|correl\w*|influence\w*|impact\w*|effet)\b", t):
+    if lecture is None and re.search(r"\b(?:lien|relation|correl\w*|influence\w*|impact\w*|effet)\b", t):
         return Requete("inconnu", "lien")
     complement = [m for m in r.inconnus if re.search(rf"\b(?:de|du|des|d'|a|au|aux|chez|en|pour) ?(?:la |l'|le |les )?{re.escape(m)}\b", t)]
 
     # --- questions sans calcul libre : catalogue, définition, résumé
     for cle, motif in CATALOGUE:
-        if re.search(motif, t) and not (cle in ("priorites", "profils") and trouves and "pourquoi" not in t):
+        if lecture is None and re.search(motif, t) and not (cle in ("priorites", "profils") and trouves and "pourquoi" not in t):
             return Requete("catalogue", cle)
-    if re.search(DEFINITION, t):
+    if lecture is None and re.search(DEFINITION, t):
         if r.mesure and not generique:
             return Requete("definition", r.mesure.cle, mesure=r.mesure)
         if ctx.get("page") and not r.inconnus:
             return Requete("resume")
         return Requete("inconnu", inconnus=r.inconnus)
-    if re.search(RESUME, t) and (r.mesure is None or "page" in t):
+    if lecture is None and re.search(RESUME, t) and (r.mesure is None or "page" in t):
         return Requete("resume")
+
+    r.generique = generique
 
     # --- part de X (« pourcentage de CDD dans le DEP02 »)
     part = re.search(r"\bparts?\b|pourcentage|proportion|%|feminisation|parite", t)

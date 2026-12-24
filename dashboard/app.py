@@ -16,6 +16,7 @@ import streamlit as st
 from plotly.subplots import make_subplots
 
 import assistant as moteur
+import nlp_assistant
 import auth
 import exports
 import rapport
@@ -2904,12 +2905,41 @@ def suggestions(question, r=None, url=None, n=3):
     return list(dict.fromkeys(premieres + candidats))[:n]
 
 
-def repondre(question, ctx, precedente=None):
+LECTURES = {"actions": "Que faire en priorité ?", "profils": "Quels profils partent le plus ?"}
+
+
+@st.cache_resource(show_spinner=False)
+def classeur():
+    """Couche sémantique, chargée à la première question que les règles ne comprennent pas."""
+    return nlp_assistant.entrainer()
+
+
+def propositions(question, ctx, precedente):
+    """Lectures possibles d'une question que les règles n'ont pas comprise : ([(libellé, lecture)], confiance de la première)."""
+    lectures, confiance = classeur()(moteur.epurer(question, DF, PERIODES))
+    choix = []
+    for cle in lectures:
+        if cle in LECTURES:
+            choix.append((LECTURES[cle], cle))
+            continue
+        r = moteur.analyser(question, DF, PERIODES, PERIODES_HIST, ctx, precedente, cle)
+        if r.type == "inconnu":
+            continue
+        lib = maj((r.mesure or moteur.PAR_CLE[cle]).libelle)
+        if r.libelles_filtres:
+            lib += " · " + ", ".join(r.libelles_filtres)
+        if r.repartition:
+            lib += f" · par {r.repartition[0]}"
+        choix.append((lib + (f" · {r.periode}" if r.periode else ""), cle))
+    return choix, confiance if choix and choix[0][1] == lectures[0] else 0.0
+
+
+def repondre(question, ctx, precedente=None, lecture=None):
     """Question → {question, texte, fig, page, suggestions, requete, url} ; la réponse est gardée telle quelle dans l'historique."""
     url = ctx.get("page")
-    directe = next((fn for q, fn in QUESTIONS if q == question), None)
-    r = moteur.Requete("catalogue") if directe else moteur.analyser(question, DF, PERIODES, PERIODES_HIST, ctx, precedente)
-    sug, fig, page = [], None, None
+    directe = None if lecture else next((fn for q, fn in QUESTIONS if q == question), None)
+    r = moteur.Requete("catalogue") if directe else moteur.analyser(question, DF, PERIODES, PERIODES_HIST, ctx, precedente, lecture)
+    sug, fig, page, choix = [], None, None, []
     if directe:
         texte, fig, page = directe()
     elif r.type == "catalogue":
@@ -2930,15 +2960,26 @@ def repondre(question, ctx, precedente=None):
                  "lien": "Je ne mesure pas le lien entre deux indicateurs. Je peux comparer une mesure entre groupes, "
                          "par exemple le taux de départ par catégorie de performance.",
                  "groupe": "Je compare des groupes, pas des personnes. Précisez lesquels :"}.get(r.cle)
+        if texte is None and lecture is None:
+            choix, confiance = propositions(question, ctx, precedente)
+            if confiance >= nlp_assistant.SEUIL_SUR:
+                h = repondre(question, ctx, precedente, choix[0][1])
+                return {**h, "texte": f"J'ai compris : **{choix[0][0]}**.\n\n{h['texte']}", "choix": choix[1:]}
+            if choix:
+                texte = "Je ne suis pas sûr d'avoir compris. **Vouliez-vous dire :**"
         if texte is None:
             texte = ("Je n'ai pas cette information : " + ", ".join(f"« {x} »" for x in r.inconnus) + " ne correspond à rien dans "
                      "les données RH du dashboard. Vous pouvez demander :" if r.inconnus else
                      "Je n'ai pas compris cette question. Vous pouvez demander :")
-        sug = ["Taux de départ par performance"] if r.cle == "lien" else suggestions(question, r, url)
+        sug = [] if choix else ["Taux de départ par performance"] if r.cle == "lien" else suggestions(question, r, url)
     else:
         texte, fig, page = repondre_calcul(r)
+        if lecture is None and (r.inconnus or r.generique):      # réponse incertaine : autres lectures possibles
+            autres, confiance = propositions(question, ctx, precedente)
+            if r.inconnus or confiance >= nlp_assistant.SEUIL_SUR:
+                choix = [c_ for c_ in autres if r.mesure is None or c_[1] != r.mesure.cle][:2]
     return {"question": question, "texte": texte, "fig": fig, "page": page if page != url else None, "suggestions": sug,
-            "requete": r, "url": url}
+            "choix": choix, "origine": question, "requete": r, "url": url}
 
 
 def contexte_page(url):
@@ -2964,6 +3005,14 @@ def poser(question, url=None):
     hist.append(repondre(question, contexte_page(url), precedente))
 
 
+def poser_choix(origine, lecture, libelle, url=None):
+    """Réponse à la lecture choisie ; la question d'origine garde ses filtres, le libellé choisi s'affiche."""
+    hist = st.session_state.setdefault("assistant_hist", [])
+    precedente = hist[-2]["requete"] if len(hist) > 1 and hist[-2]["url"] == url else None
+    h = repondre(origine, contexte_page(url), precedente, lecture)
+    hist.append({**h, "question": libelle})
+
+
 def poser_saisie(cle, url=None):
     poser(st.session_state.get(cle), url)
 
@@ -2985,6 +3034,14 @@ def fil_conversation(url, hauteur=230):
             if h["fig"] is not None:
                 st.plotly_chart(fig_style(h["fig"], hauteur, len(h["fig"].data) > 1), width="stretch", config={"displayModeBar": False},
                                 key=f"ast-fig-{i}")
+            if h["choix"] and i == len(hist) - 1:
+                if h["requete"].type != "inconnu":
+                    st.markdown("Vous pensiez peut-être à :")
+                for k, (lib, cle) in enumerate(h["choix"]):
+                    st.button(lib, key=f"ast-choix-{i}-{k}", on_click=poser_choix, args=(h["origine"], cle, lib, url),
+                              icon=":material/subdirectory_arrow_right:")
+                st.markdown(note_ast("Si aucune ne convient, reformulez : je n'ai peut-être pas cette information."),
+                            unsafe_allow_html=True)
             if h["suggestions"] and i == len(hist) - 1:
                 for k, sug in enumerate(h["suggestions"]):
                     st.button(sug, key=f"ast-sug-{i}-{k}", on_click=poser, args=(sug, url),
