@@ -2910,14 +2910,15 @@ LECTURES = {"actions": "Que faire en priorité ?", "profils": "Quels profils par
 
 @st.cache_resource(show_spinner=False)
 def classeur():
-    """Couche n-grammes, entraînée une fois par démarrage (une fraction de seconde)."""
+    """Couche sémantique, chargée à la première question que les règles ne comprennent pas."""
     return nlp_assistant.entrainer()
 
 
 def propositions(question, ctx, precedente):
-    """« Vouliez-vous dire… ? » : (libellé, lecture) pour une question que les règles n'ont pas comprise."""
+    """Lectures possibles d'une question que les règles n'ont pas comprise : ([(libellé, lecture)], confiance de la première)."""
+    lectures, confiance = classeur()(moteur.epurer(question, DF, PERIODES))
     choix = []
-    for cle in classeur()(question):
+    for cle in lectures:
         if cle in LECTURES:
             choix.append((LECTURES[cle], cle))
             continue
@@ -2930,7 +2931,7 @@ def propositions(question, ctx, precedente):
         if r.repartition:
             lib += f" · par {r.repartition[0]}"
         choix.append((lib + (f" · {r.periode}" if r.periode else ""), cle))
-    return choix
+    return choix, confiance if choix and choix[0][1] == lectures[0] else 0.0
 
 
 def repondre(question, ctx, precedente=None, lecture=None):
@@ -2960,7 +2961,10 @@ def repondre(question, ctx, precedente=None, lecture=None):
                          "par exemple le taux de départ par catégorie de performance.",
                  "groupe": "Je compare des groupes, pas des personnes. Précisez lesquels :"}.get(r.cle)
         if texte is None and lecture is None:
-            choix = propositions(question, ctx, precedente)
+            choix, confiance = propositions(question, ctx, precedente)
+            if confiance >= nlp_assistant.SEUIL_SUR:
+                h = repondre(question, ctx, precedente, choix[0][1])
+                return {**h, "texte": f"J'ai compris : **{choix[0][0]}**.\n\n{h['texte']}", "choix": choix[1:]}
             if choix:
                 texte = "Je ne suis pas sûr d'avoir compris. **Vouliez-vous dire :**"
         if texte is None:
@@ -2970,8 +2974,10 @@ def repondre(question, ctx, precedente=None, lecture=None):
         sug = [] if choix else ["Taux de départ par performance"] if r.cle == "lien" else suggestions(question, r, url)
     else:
         texte, fig, page = repondre_calcul(r)
-        if r.inconnus and lecture is None:                # réponse incomplète : autres lectures possibles
-            choix = [c_ for c_ in propositions(question, ctx, precedente) if r.mesure is None or c_[1] != r.mesure.cle][:2]
+        if lecture is None and (r.inconnus or r.generique):      # réponse incertaine : autres lectures possibles
+            autres, confiance = propositions(question, ctx, precedente)
+            if r.inconnus or confiance >= nlp_assistant.SEUIL_SUR:
+                choix = [c_ for c_ in autres if r.mesure is None or c_[1] != r.mesure.cle][:2]
     return {"question": question, "texte": texte, "fig": fig, "page": page if page != url else None, "suggestions": sug,
             "choix": choix, "origine": question, "requete": r, "url": url}
 

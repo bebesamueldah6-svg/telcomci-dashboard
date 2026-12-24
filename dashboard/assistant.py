@@ -184,6 +184,7 @@ class Requete:
     periode: str | None = None
     plage: tuple | None = None                             # (première, dernière) période pour une évolution
     annee: str | None = None                               # année entière demandée
+    generique: bool = False                                # « combien » sans objet reconnu : effectif supposé
     inconnus: list = field(default_factory=list)
     remarques: list = field(default_factory=list)
 
@@ -403,6 +404,24 @@ def _repartition(t):
     return None
 
 
+def epurer(question, df, periodes):
+    """Question sans ses filtres, sa répartition ni sa période, que les règles lisent mieux que le modèle sémantique.
+
+    « assiduité par grade au DEP04 » → « assiduite ». Le genre reste : il distingue l'écart salarial du salaire."""
+    t = " " + re.sub(r"\s+", " ", re.sub(r"[?!.;:«»\"()]", " ", normaliser(question))) + " "
+    genre = [(m.start(), m.end(), m.group()) for m in re.finditer(r"\b(?:femmes?|hommes?)\b", t)]
+    _, reste = _filtres(t, df)
+    for a, b, mot in genre:
+        reste = reste[:a] + mot + reste[b:]
+    reste = _periodes(reste, Requete(), periodes)
+    noms = "|".join(re.escape(x) for _, _, ms in REPARTITIONS for x in ms)
+    reste = re.sub(rf"\b(?:par|selon|suivant|chaque) (?:le |la |les |l')?(?:type de |niveau de )?(?:{noms})s?\b", " ", reste)
+    vide = r"(?:\b(?:au|aux|a|a la|du|de|des|dans|chez|les|le|la|un|une|en|pour|dans le|dans la)\s+)+"
+    reste = re.sub(rf"{vide}(?=\s|$)(?=\s{{2,}}|\s*$)", " ", reste)
+    propre = re.sub(r"\s+", " ", reste).strip()
+    return propre if len(propre) > 3 else normaliser(question)
+
+
 def analyser(question, df, periodes, periodes_hist, contexte=None, precedente=None, lecture=None):
     """Transforme la phrase en requête structurée.
 
@@ -511,6 +530,8 @@ def analyser(question, df, periodes, periodes_hist, contexte=None, precedente=No
         return Requete("inconnu", inconnus=r.inconnus)
     if lecture is None and re.search(RESUME, t) and (r.mesure is None or "page" in t):
         return Requete("resume")
+
+    r.generique = generique
 
     # --- part de X (« pourcentage de CDD dans le DEP02 »)
     part = re.search(r"\bparts?\b|pourcentage|proportion|%|feminisation|parite", t)

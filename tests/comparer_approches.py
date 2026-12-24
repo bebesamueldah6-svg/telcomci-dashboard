@@ -1,12 +1,12 @@
-"""Compare trois façons de comprendre une question familière : règles, n-grammes, modèle multilingue distillé.
+"""Mesure la compréhension des questions familières : règles, n-grammes, modèle multilingue allégé.
 
-    python tests/comparer_approches.py                     # règles et n-grammes
-    pip install sentence-transformers
-    python tests/comparer_approches.py --modeles           # + modèles distillés (téléchargement d'environ 500 Mo chacun)
-    python tests/comparer_approches.py --modeles --questions tests/questions_externes.csv
+    python tests/comparer_approches.py                     # jeu de test interne (tests/questions_nlp.py)
+    python tests/comparer_approches.py --croisee           # validation croisée sur la banque de phrases, plus sévère
+    python tests/comparer_approches.py --questions tests/questions_externes.csv --detail
 
 Le fichier CSV (séparateur « ; ») a deux colonnes : question;intention. Les intentions possibles sont les clés de
-dashboard/phrases_assistant.py. Tous les classeurs apprennent sur cette même banque et sont jugés sur les mêmes questions.
+dashboard/phrases_assistant.py. Le jeu interne et la banque ont le même auteur : seules des questions d'utilisateurs
+extérieurs donnent une mesure à présenter.
 """
 import argparse
 import ast
@@ -16,7 +16,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import StratifiedKFold
 
 RACINE = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(RACINE / "dashboard"), str(RACINE / "tests")]
@@ -24,7 +24,6 @@ import assistant as moteur  # noqa: E402
 import nlp_assistant as nlp  # noqa: E402
 from preparation import charger  # noqa: E402
 
-MODELES = ["sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2", "intfloat/multilingual-e5-small"]
 EQUIVALENTS = {"nb_departs": "taux_depart", "nb_risque": "part_risque", "salaire_median": "salaire", "jours_abs": "absenteisme",
                "priorites": "part_risque"}
 HS = nlp.HORS_SUJET
@@ -40,8 +39,7 @@ def donnees():
     return espace["donnees"]()[0]
 
 
-def par_regles(questions):
-    df = donnees()
+def par_regles(questions, df):
     periodes, hist = sorted(df["periode"].unique()), sorted(df.loc[df["jeu"] == "historique", "periode"].unique())
     sorties, doutes = [], []
     for q in questions:
@@ -53,41 +51,65 @@ def par_regles(questions):
 
 
 def par_ngrammes(questions):
-    propose = nlp.entrainer()
-    return [propose(q) for q in questions]
+    m = nlp.ngrammes().fit(*nlp.corpus())
+    return [nlp.choisir(m.classes_, p)[0] for p in m.predict_proba(questions)], [0.0] * len(questions)
 
 
-def par_modele(nom, questions):
-    from sentence_transformers import SentenceTransformer
-    m = SentenceTransformer(nom)
-    prefixe = "query: " if "e5" in nom else ""
-    phrases = [(p, c) for c, v in nlp.PHRASES.items() for p in v]
-    X = m.encode([prefixe + p for p, _ in phrases], normalize_embeddings=True)
-    clf = LogisticRegression(C=10, class_weight="balanced", max_iter=2000).fit(X, [c for _, c in phrases])
-    P = clf.predict_proba(m.encode([prefixe + q for q in questions], normalize_embeddings=True))
-    return [nlp.choisir(clf.classes_, p) for p in P]
+def par_modele(questions):
+    comprendre = nlp.entrainer()
+    lectures, confiances = zip(*(comprendre(q) for q in questions))
+    return list(lectures), list(confiances)
 
 
-def cascade(premiere, seconde, doutes=None):
-    """La seconde couche sert si la première n'a rien trouvé, ou complète sa réponse si un mot lui a échappé (doute)."""
-    doutes = doutes or [False] * len(premiere)
+def cascade(premiere, seconde, doutes):
+    """La seconde couche sert si les règles n'ont rien trouvé, ou complète leur réponse si un mot leur a échappé (doute)."""
     return [a + [x for x in b if x not in a][:2] if a and d else a or b for a, b, d in zip(premiere, seconde, doutes)]
 
 
-def bilan(sorties, attendus):
+def bilan(sorties, attendus, confiances=None):
     vrais = [(s, a) for s, a in zip(sorties, attendus) if a != HS]
     hors = [s for s, a in zip(sorties, attendus) if a == HS]
-    return {"1re lecture juste": sum(s[:1] == [a] for s, a in vrais) / max(len(vrais), 1),
-            "bonne lecture proposée (3 max)": sum(a in s for s, a in vrais) / max(len(vrais), 1),
-            "hors sujet bien refusé": sum(not s for s in hors) / len(hors) if hors else float("nan")}
+    directes = [s[:1] == [a] for s, a, c in zip(sorties, attendus, confiances or []) if c >= nlp.SEUIL_SUR]
+    return {"1re lecture juste": np.mean([s[:1] == [a] for s, a in vrais]),
+            "bonne lecture proposée (3 max)": np.mean([a in s for s, a in vrais]),
+            "hors sujet bien refusé": np.mean([not s for s in hors]) if hors else np.nan,
+            "réponses directes": len(directes) / len(attendus) if confiances else np.nan,
+            "directes justes": np.mean(directes) if directes else np.nan}
+
+
+def afficher(lignes):
+    print(pd.DataFrame(lignes).T.map(lambda v: "-" if pd.isna(v) else f"{v:.0%}").to_string())
+
+
+def croisee():
+    """Chaque phrase de la banque, écrite sans accents, est jugée par un classeur qui ne l'a pas vue (5 plis, 5 tirages)."""
+    phrases, y = nlp.corpus()
+    nues = [moteur.normaliser(p) for p in phrases]
+    encodeur, phrases = nlp.Encodeur(), np.array(phrases, dtype=object)
+    X, X_sans = encodeur(phrases), encodeur(nues)
+    tirages = {"n-grammes": [], "modèle allégé": []}
+    for k in range(5):
+        sorties = {nom: [None] * len(y) for nom in tirages}
+        for a, b in StratifiedKFold(5, shuffle=True, random_state=k).split(X, y):
+            ngr = nlp.ngrammes().fit(phrases[a], y[a])
+            noms, probas = nlp.apprendre(X[a], X_sans[a], y[a])
+            for i, p, q in zip(b, ngr.predict_proba([nues[i] for i in b]), probas(X_sans[b])):
+                sorties["n-grammes"][i], sorties["modèle allégé"][i] = nlp.choisir(ngr.classes_, p), nlp.choisir(noms, q)
+        for nom, s in sorties.items():
+            lectures, confiances = zip(*s)
+            tirages[nom].append(bilan(lectures, y, list(confiances)))
+    print(f"Validation croisée sur {len(y)} phrases, dont {(y == HS).sum()} hors sujet\n")
+    afficher({nom: pd.DataFrame(t).mean().to_dict() for nom, t in tirages.items()})
 
 
 def main():
     a = argparse.ArgumentParser()
-    a.add_argument("--modeles", action="store_true")
+    a.add_argument("--croisee", action="store_true")
     a.add_argument("--questions")
-    a.add_argument("--detail", action="store_true", help="affiche les erreurs des n-grammes")
+    a.add_argument("--detail", action="store_true", help="affiche les erreurs de la cascade")
     o = a.parse_args()
+    if o.croisee:
+        return croisee()
     if o.questions:
         with open(o.questions, encoding="utf-8-sig") as f:
             jeu = [(x["question"], x["intention"].strip()) for x in csv.DictReader(f, delimiter=";") if x["question"].strip()]
@@ -100,19 +122,15 @@ def main():
         from questions_nlp import QUESTIONS
         jeu = [(q, i) for q, i, _ in QUESTIONS]
     questions, attendus = [q for q, _ in jeu], [i for _, i in jeu]
-    (regles, doutes), ngr = par_regles(questions), par_ngrammes(questions)
-    lignes = {"règles": regles, "n-grammes": ngr, "règles → n-grammes": cascade(regles, ngr, doutes)}
-    if o.modeles:
-        for nom in MODELES:
-            s = par_modele(nom, questions)
-            court = nom.split("/")[1]
-            lignes[court] = s
-            lignes[f"règles → {court}"] = cascade(regles, s, doutes)
-            lignes[f"règles → n-grammes → {court}"] = cascade(cascade(regles, ngr, doutes), s)
+    df = donnees()
+    epurees = [moteur.epurer(q, df, sorted(df["periode"].unique())) for q in questions]
+    (regles, doutes), (ngr, _), (mod, conf) = par_regles(questions, df), par_ngrammes(epurees), par_modele(epurees)
+    finale = cascade(regles, mod, doutes)
     print(f"{len(jeu)} questions, dont {sum(i == HS for i in attendus)} hors sujet\n")
-    print(pd.DataFrame({k: bilan(v, attendus) for k, v in lignes.items()}).T.map(lambda v: f"{v:.0%}").to_string())
+    afficher({"règles": bilan(regles, attendus), "n-grammes": bilan(ngr, attendus), "modèle allégé": bilan(mod, attendus, conf),
+              "règles → n-grammes": bilan(cascade(regles, ngr, doutes), attendus), "règles → modèle allégé": bilan(finale, attendus)})
     if o.detail:
-        for q, s, i in zip(questions, lignes["règles → n-grammes"], attendus):
+        for q, s, i in zip(questions, finale, attendus):
             if (i == HS and s) or (i != HS and i not in s):
                 print(f"  {q}  →  {s or 'refus'}  (attendu : {i})")
 

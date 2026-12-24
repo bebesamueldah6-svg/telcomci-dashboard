@@ -103,14 +103,30 @@ def test_toutes_les_pages_ont_un_resume(app):
                 assert texte and x["requete"].type != "inconnu", (url, q)
 
 
-def test_couche_ngrammes(app):
-    """Une formulation inconnue des règles donne des choix, jamais un chiffre ; le choix garde les filtres."""
+def test_couche_semantique(app):
+    """Une formulation inconnue des règles : réponse annoncée (« J'ai compris ») si le modèle est sûr, sinon des choix."""
     role("drh")
-    x, texte = reponse(app, "les gens se barrent beaucoup au DEP04 ?")
-    assert "Vouliez-vous dire" in texte and x["fig"] is None
-    assert "taux_depart" in [cle for _, cle in x["choix"]]
-    y = app["repondre"](x["origine"], {}, None, "taux_depart")
+    assert app["nlp_assistant"].Encodeur()(["salaire"]).shape == (1, 384)
+    sur, doute = 0, 0
+    for q, intention, _ in __import__("questions_nlp").QUESTIONS:
+        x, texte = reponse(app, q)
+        if "J'ai compris" in texte:
+            sur += 1
+            assert "Vouliez-vous dire" not in texte
+        elif "Vouliez-vous dire" in texte:
+            doute += 1
+            assert x["fig"] is None and "Calculé sur" not in texte and x["choix"]
+    assert sur >= 10 and doute >= 10
+    y = app["repondre"]("ça se barre au DEP04 ?", {}, None, "taux_depart")
     assert y["requete"].mesure.cle == "taux_depart" and y["requete"].filtres == {"departement": "DEP04"}
+
+
+def test_secours_sans_modele(app, monkeypatch):
+    """Sans le modèle, l'assistant continue avec les n-grammes et ne répond jamais directement."""
+    nlp = app["nlp_assistant"]
+    monkeypatch.setattr(nlp, "Encodeur", lambda: 1 / 0)
+    lectures, confiance = nlp.entrainer()("les gens claquent la porte")
+    assert "taux_depart" in lectures and confiance == 0.0
 
 
 @pytest.mark.parametrize("question", ["combien de clients avons-nous à Bouaké", "combien de formations ?", "quelle est la météo ?"])
