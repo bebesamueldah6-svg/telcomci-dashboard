@@ -29,6 +29,15 @@ Navigation en haut de page par domaine. L'accueil présente toutes les pages aut
 - Le **genre** et la source SIRH sont exclus du modèle du dashboard (aucune perte de performance : AUC 0,718 contre 0,719).
 - Le score ne peut fonder aucune décision défavorable (sanction, rémunération, promotion, formation).
 
+### Assistant RH
+
+- Un bouton **Assistant** apparaît en bas à droite des pages d'analyse. Il ouvre une conversation à droite de l'écran, qui tient compte de la page : mesure principale, période, département et filtre par clic. L'icône ampoule du panneau donne les questions fréquentes et des exemples.
+- Il comprend une mesure, des filtres, une comparaison ou une évolution, les questions de suite (« et par grade ? »), les demandes de définition et « Résume cette page ». Les fautes de frappe courantes sont corrigées.
+- Chaque réponse indique le périmètre calculé. Un mot important inconnu n'est jamais ignoré : l'assistant dit qu'il n'a pas l'information.
+- Aucune IA externe : les réponses sont calculées par des règles (`assistant.py`), aucune donnée ne quitte l'application.
+- Profil Direction : aucune donnée individuelle, et pas de résultat pour un groupe de moins de 5 personnes.
+- Tests : `pip install pytest` puis `python -m pytest tests` (questions de référence dans `tests/questions_assistant.py`).
+
 ### Définitions
 
 - *Taux d'absentéisme* = jours d'absence sur 6 mois ÷ 130 jours ouvrés.
@@ -59,6 +68,7 @@ dashboard/
 ├── preparation.py     # nettoyage, variables et modèle (identiques au notebook de modélisation)
 ├── anticipation.py    # niveaux de risque, validation temporelle, capacité, explications
 ├── qualite.py         # audit de qualité des données
+├── assistant.py       # moteur de questions de l'Assistant RH (règles, sans IA externe)
 ├── auth.py            # page d'entrée, choix du profil, rôles
 ├── exports.py         # classeur Excel et synthèse PDF
 ├── requirements.txt   # dépendances
