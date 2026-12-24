@@ -34,6 +34,8 @@ Navigation en haut de page par domaine. L'accueil présente toutes les pages aut
 - Un bouton **Assistant** apparaît en bas à droite des pages d'analyse. Il ouvre une conversation à droite de l'écran, qui tient compte de la page : mesure principale, période, département et filtre par clic. L'icône ampoule du panneau donne les questions fréquentes et des exemples.
 - Il comprend une mesure, des filtres, une comparaison ou une évolution, les questions de suite (« et par grade ? »), les demandes de définition et « Résume cette page ». Les fautes de frappe courantes sont corrigées.
 - Chaque réponse indique le périmètre calculé. Un mot important inconnu n'est jamais ignoré : l'assistant dit qu'il n'a pas l'information.
+- Compréhension en cascade : les règles d'abord (`assistant.py`) ; si elles échouent, une couche n-grammes de caractères (TF-IDF et régression logistique, `nlp_assistant.py`) propose jusqu'à trois lectures, « Vouliez-vous dire… ? ». Elle ne donne jamais un chiffre sans ce choix : en validation croisée, elle propose la bonne lecture dans 60 % des cas environ.
+- Pour l'enrichir : ajouter des formulations dans `phrases_assistant.py`. Pour l'évaluer, et la comparer à un modèle multilingue distillé : `python tests/comparer_approches.py` (mode d'emploi en tête du fichier). Questions d'utilisateurs à saisir dans `tests/questions_externes.csv`.
 - Aucune IA externe : les réponses sont calculées par des règles (`assistant.py`), aucune donnée ne quitte l'application.
 - Profil Direction : aucune donnée individuelle, et pas de résultat pour un groupe de moins de 5 personnes.
 - Tests : `pip install pytest` puis `python -m pytest tests` (questions de référence dans `tests/questions_assistant.py`).
@@ -69,6 +71,8 @@ dashboard/
 ├── anticipation.py    # niveaux de risque, validation temporelle, capacité, explications
 ├── qualite.py         # audit de qualité des données
 ├── assistant.py       # moteur de questions de l'Assistant RH (règles, sans IA externe)
+├── nlp_assistant.py   # couche n-grammes de l'assistant
+├── phrases_assistant.py  # phrases d'apprentissage de cette couche
 ├── auth.py            # page d'entrée, choix du profil, rôles
 ├── exports.py         # classeur Excel et synthèse PDF
 ├── requirements.txt   # dépendances

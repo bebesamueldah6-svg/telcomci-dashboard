@@ -101,3 +101,29 @@ def test_toutes_les_pages_ont_un_resume(app):
             for q in ["Résume cette page"] + questions:
                 x, texte = reponse(app, q, ctx)
                 assert texte and x["requete"].type != "inconnu", (url, q)
+
+
+def test_couche_ngrammes(app):
+    """Une formulation inconnue des règles donne des choix, jamais un chiffre ; le choix garde les filtres."""
+    role("drh")
+    x, texte = reponse(app, "les gens se barrent beaucoup au DEP04 ?")
+    assert "Vouliez-vous dire" in texte and x["fig"] is None
+    assert "taux_depart" in [cle for _, cle in x["choix"]]
+    y = app["repondre"](x["origine"], {}, None, "taux_depart")
+    assert y["requete"].mesure.cle == "taux_depart" and y["requete"].filtres == {"departement": "DEP04"}
+
+
+@pytest.mark.parametrize("question", ["combien de clients avons-nous à Bouaké", "combien de formations ?", "quelle est la météo ?"])
+def test_hors_sujet_sans_chiffre(app, question):
+    role("drh")
+    x, texte = reponse(app, question)
+    assert x["requete"].type == "inconnu" and x["fig"] is None and "Calculé sur" not in texte
+
+
+def test_banque_et_test_separes():
+    """Aucune question du jeu de test ne doit servir à l'apprentissage."""
+    from phrases_assistant import PHRASES
+    from questions_nlp import QUESTIONS
+    from assistant import normaliser
+    apprises = {normaliser(p) for v in PHRASES.values() for p in v}
+    assert not [q for q, _, _ in QUESTIONS if normaliser(q) in apprises]
