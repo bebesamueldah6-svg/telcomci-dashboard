@@ -149,3 +149,10 @@ def test_dependances_identiques():
     """Streamlit Cloud lit dashboard/requirements.txt : il doit contenir tout ce que liste celui de la racine."""
     lire = lambda f: {x.strip() for x in f.read_text(encoding="utf-8").splitlines() if x.strip() and not x.startswith("#")}  # noqa: E731
     assert lire(RACINE / "requirements.txt") <= lire(RACINE / "dashboard" / "requirements.txt")
+
+
+def test_script_accepte_par_streamlit():
+    """st.html supprime tout script qui contient une balise : les animations s'arrêteraient sans message."""
+    texte = (RACINE / "dashboard" / "animations.html").read_text(encoding="utf-8")
+    corps = texte.strip().removeprefix("<script>").removesuffix("</script>")
+    assert not re.search(r"</?[a-zA-Z!]", corps)

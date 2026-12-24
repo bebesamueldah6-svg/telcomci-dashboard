@@ -17,7 +17,7 @@
     if (!m || (!m[3] && /^(19|20)\d\d$/.test(m[2]) && !m[4].trim())) return null;      // une année ne défile pas
     const separateur = (/[ \u00a0\u202f]/.exec(m[2]) || [" "])[0];
     const signe = /[-−]/.test(m[1]) ? -1 : 1;
-    return {avant: m[1], apres: m[4], decimales: (m[3] || "").length, separateur, groupe: m[2].length > 3 && /\D/.test(m[2]),
+    return {avant: m[1], apres: m[4], decimales: (m[3] || "").length, separateur, groupe: m[2].length < 4 || /\D/.test(m[2]),
             signe, valeur: parseFloat(m[2].replace(/\D/g, "") + "." + (m[3] || "0"))};
   };
   // une valeur, ou plusieurs séparées par « → » ou « · » (« 63 → 54 », « 45 % · 54 % »)
@@ -81,5 +81,77 @@
     }
   }).observe(document.body, {childList: true, subtree: true, characterData: true});
   parcourir(document.body);
+})();
+
+/* Graphiques : les barres poussent, les courbes se tracent, les anneaux s'ouvrent. Seul l'affichage est animé (CSS) ;
+   rien ne se rejoue si les données n'ont pas changé. */
+(() => {
+  if (window.__graphiquesAnimes) return;
+  window.__graphiquesAnimes = true;
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  // pas de balise écrite dans ce script : le filtre de sécurité de Streamlit le supprimerait en entier
+  const css = document.head.appendChild(document.createElement("style"));
+  css.textContent = `
+    @keyframes g-haut {from {transform: scaleY(0);}} @keyframes g-cote {from {transform: scaleX(0);}}
+    @keyframes g-trace {from {clip-path: inset(-20px 100% -20px -20px);} to {clip-path: inset(-20px -20px -20px -20px);}}
+    @keyframes g-ouvre {from {transform: scale(.6) rotate(-40deg); opacity: 0;}} @keyframes g-texte {from {opacity: 0;}}
+    .g-anime {transform-box: fill-box; animation: .7s cubic-bezier(.2,.8,.3,1) backwards;}
+  `;
+  const signature = (gd) => JSON.stringify((gd._fullData || []).map((t) => [t.type, t.name, t.visible, t.values && [...t.values],
+    t.x && [...t.x], t.y && [...t.y]]));
+  const jouer = (el, nom, origine, delai = 0) => {
+    el.classList.add("g-anime");
+    Object.assign(el.style, {animationName: nom, transformOrigin: origine, animationDelay: delai + "ms"});
+    el.addEventListener("animationend", () => {
+      el.classList.remove("g-anime"); el.style.animationName = el.style.transformOrigin = el.style.animationDelay = "";
+    }, {once: true});
+  };
+  function dessiner(gd) {
+    const barres = [...gd.querySelectorAll(".barlayer .point > path, .funnellayer .point > path, .waterfalllayer .point > path")];
+    if (barres.length <= 160) barres.forEach((b) => {
+      const d = b.parentNode.__data__, serie = b.closest(".trace")?.__data__, t = serie && serie[0] && serie[0].trace, i = d ? d.i || 0 : 0;
+      const neg = d && +d.s < 0, delai = Math.min(i * 35, 350);
+      t && t.orientation === "h" ? jouer(b, "g-cote", t.type === "funnel" ? "center" : neg ? "right" : "left", delai)
+                                 : jouer(b, "g-haut", neg ? "top" : "bottom", delai);
+    });
+    gd.querySelectorAll(".barlayer .bartext, .funnellayer .bartext, .waterfalllayer .bartext").forEach((x) => jouer(x, "g-texte", "", 380));
+    gd.querySelectorAll(".scatterlayer > .trace").forEach((x) => jouer(x, "g-trace", ""));
+    gd.querySelectorAll(".pielayer .trace").forEach((x) => jouer(x, "g-ouvre", "center"));
+  }
+  const connus = new WeakMap();                               // graphique -> données déjà animées
+  const vus = new IntersectionObserver((es) => es.forEach((e) => {
+    if (e.isIntersecting && !document.hidden) { vus.unobserve(e.target); dessiner(e.target); }
+  }));
+  function verifier(gd) {
+    if (!gd._fullData || !gd.querySelector(".trace, .point")) return;
+    const s = signature(gd);
+    if (connus.get(gd) === s) return;
+    connus.set(gd, s);
+    const r = gd.getBoundingClientRect();
+    if (r.top < innerHeight && r.bottom > 0) { if (!document.hidden) dessiner(gd); } else vus.observe(gd);
+  }
+  new MutationObserver((ms) => {
+    const gds = new Set();
+    for (const m of ms) if (m.addedNodes.length) {
+      const gd = m.target.closest && m.target.closest(".js-plotly-plot");
+      if (gd) gds.add(gd); else m.addedNodes.forEach((n) => n.querySelectorAll && n.querySelectorAll(".js-plotly-plot").forEach((g) => gds.add(g)));
+    }
+    gds.forEach(verifier);
+  }).observe(document.body, {childList: true, subtree: true});
+})();
+
+/* Menu du haut : Streamlit écrit « 6 more » en anglais quand la fenêtre est trop étroite. */
+(() => {
+  if (window.__menuFrancais) return;
+  window.__menuFrancais = true;
+  const traduire = () => document.querySelectorAll("header *").forEach((e) => {
+    if (e.childNodes.length && !e.children.length && /^\s*\d+ more\s*$/.test(e.textContent)) {
+      const n = [...e.childNodes].filter((x) => x.nodeType === 3);
+      const nombre = parseInt(e.textContent, 10);
+      n.forEach((x, i) => { x.nodeValue = i ? "" : nombre + (nombre > 1 ? " autres" : " autre"); });
+    }
+  });
+  new MutationObserver(traduire).observe(document.body, {childList: true, subtree: true, characterData: true});
+  traduire();
 })();
 </script>
