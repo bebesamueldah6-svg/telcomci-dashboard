@@ -8,7 +8,7 @@ Dashboard interactif Streamlit pour la Direction des Ressources Humaines. Il per
 
 ## Contenu
 
-Navigation en haut de page par domaine. L'accueil présente toutes les pages autour du cercle « cycle de vie du collaborateur ». Chaque page indique la **population couverte** (effectif, valeurs non renseignées, couverture des évaluations).
+Navigation en haut de page par domaine. Les 19 analyses sont réunies en 14 pages : cinq d'entre elles ont deux onglets (par exemple « Rémunération » : Salaires, Équité femmes / hommes), et chaque onglet garde sa propre adresse. L'accueil présente toutes les pages autour du cercle « cycle de vie du collaborateur ». Chaque page indique la **population couverte** (effectif, valeurs non renseignées, couverture des évaluations).
 
 | Domaine | Pages |
 |---|---|
@@ -72,6 +72,7 @@ dashboard/
 ├── anticipation.py    # niveaux de risque, validation temporelle, capacité, explications
 ├── qualite.py         # audit de qualité des données
 ├── assistant.py       # moteur de questions de l'Assistant RH (règles)
+├── animations.html    # défilement des chiffres clés, dessin des graphiques
 ├── nlp_assistant.py   # couche sémantique de l'assistant (modèle dans modele_e5/)
 ├── phrases_assistant.py  # phrases d'apprentissage de cette couche
 ├── auth.py            # page d'entrée, choix du profil, rôles

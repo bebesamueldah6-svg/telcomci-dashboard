@@ -80,6 +80,9 @@ st.markdown(f"""
   .fl-lib {{color: #595959;}} .fl-sep {{color: #8C8C8C;}} .fl-val {{font-weight: 700; color: #1A1A1A;}}
   .pastille-note {{width: fit-content; margin: 8px auto 4px auto; padding: 6px 18px; border-radius: 999px;
           background: #FFF1E5; border: 1px solid #FFD0A6; color: #333;}}
+  .st-key-onglets-vues button {{border-radius: 999px; min-height: 2.1rem; padding: 2px 18px;}}
+  .st-key-onglets-vues button[kind="primary"] {{background:#000; border-color:#000;}}
+  .st-key-onglets-vues button[kind="primary"] p {{color:#fff;}}
   .st-key-parcours {{background:#000; border-radius:14px; padding:16px 20px 12px 20px; margin:6px 0 10px 0;}}
   .pc-haut {{display:flex; justify-content:space-between; align-items:center;}}
   .pc-nom {{color:#FF7900; font-weight:800; font-size:.8rem; letter-spacing:.06em; text-transform:uppercase;}}
@@ -430,6 +433,25 @@ def tuile(col, libelle, valeur, icone="", delta=None, inverse=False, detail=None
             fenetre_detail(libelle, detail)
 
 
+def nommer_genre(fig):
+    """« F » et « M » deviennent « Femmes » et « Hommes » dans les légendes, les axes, les anneaux et les infobulles."""
+    noms = {"F": "Femmes", "M": "Hommes"}
+
+    def traduire(valeurs):
+        if valeurs is None or isinstance(valeurs, str) or not {str(v) for v in valeurs} & set(noms) \
+                or not {str(v) for v in valeurs} <= set(noms) | {"Non renseigné"}:
+            return valeurs
+        return [noms.get(str(v), v) for v in valeurs]
+    for t in fig.data:
+        if t.name in noms:
+            t.name = noms[t.name]
+        if t.hovertemplate:
+            t.hovertemplate = t.hovertemplate.replace("genre=F<", "genre=Femmes<").replace("genre=M<", "genre=Hommes<")
+        for axe in ("x", "y", "labels"):
+            if axe in t and t[axe] is not None and traduire(t[axe]) is not t[axe]:
+                t[axe] = traduire(t[axe])
+
+
 def fig_style(fig, hauteur=290, legende=True):
     fig.update_layout(height=hauteur, margin=dict(l=10, r=10, t=40, b=10), legend_title_text="",
                       showlegend=legende, title_font_size=13, title_x=0.01, title_font_color="#333",
@@ -438,6 +460,7 @@ def fig_style(fig, hauteur=290, legende=True):
     fig.update_layout(font=dict(color="#333"), plot_bgcolor="rgba(0,0,0,0)", paper_bgcolor="rgba(0,0,0,0)",
                       barcornerradius=5, hoverlabel=dict(bgcolor="#000", font_color="#fff", bordercolor="#000"),
                       title_font=dict(size=14, color="#000"))
+    nommer_genre(fig)
     fig.update_xaxes(gridcolor="#F0F0F0", linecolor="#E0E0E0", zeroline=False)
     fig.update_yaxes(gridcolor="#F0F0F0", linecolor="#E0E0E0", zeroline=False)
     fig.update_traces(selector=dict(type="bar"), textangle=0, cliponaxis=False)
@@ -556,7 +579,7 @@ def page_courante():
 
 def navigation(conteneur):
     """Liens ◀ 🏠 ▶ (page précédente, accueil, page suivante) et déconnexion."""
-    i = next(k for k, p in enumerate(ORDRE) if p.url_path == COURANTE.url_path)
+    i = next((k for k, p in enumerate(ORDRE) if p.url_path == PRINCIPALE.get(COURANTE.url_path, COURANTE.url_path)), 0)
     with conteneur.container(key="nav-pages"):
         c = st.columns(4, gap="small")
         if i > 1:
@@ -639,12 +662,40 @@ def en_tete(numero, titre, periodes=PERIODES, cle="", avec_departement=True, def
     else:
         f = None
     ecrire_adresse(partage, r["url"], periode, periodes, dep, f)
+    onglets_vues(r["url"], periode, dep if avec_departement else None)
     bandeau_parcours(r["url"])
     if periode:
         population(d, periode)
     else:
         st.write("")
     return d, periode, dep
+
+
+# Analyses proches réunies en une seule page à onglets : adresse principale -> titre commun et vues
+# (adresse, nom de l'onglet, clé des réglages, la page a le filtre département de l'en-tête)
+VUES = {
+    "demographie": ("Démographie et diversité", [("demographie", "Démographie", "demo", True), ("diversite", "Diversité", "div", True)]),
+    "tendances": ("Tendances et arrivées", [("tendances", "Tendances", "tend", True), ("arrivees", "Nouveaux arrivants", "arr", True)]),
+    "salaires": ("Rémunération", [("salaires", "Salaires", "sal", True), ("equite-salariale", "Équité femmes / hommes", "gap", True)]),
+    "absenteisme": ("Absentéisme", [("absenteisme", "Vue générale", "abs", True), ("absences-departement", "Par département", "leave", False)]),
+    "analyse-departs": ("Départs observés", [("analyse-departs", "Combien ?", "attr", True),
+                                              ("caracteristiques-departs", "Qui part ?", "term", True)]),
+}
+PRINCIPALE = {v[0]: url for url, (_, vues) in VUES.items() for v in vues}
+
+
+def onglets_vues(url, periode, dep):
+    """Onglets d'une page qui réunit plusieurs analyses ; la période et le département suivent d'un onglet à l'autre."""
+    if url not in PRINCIPALE:
+        return
+    with st.container(horizontal=True, gap="small", key="onglets-vues"):
+        for autre, nom, cle, avec_dep in VUES[PRINCIPALE[url]][1]:
+            if st.button(nom, key=f"vue-{autre}", type="primary" if autre == url else "secondary") and autre != url:
+                if periode:
+                    st.session_state[f"per_{cle}"] = periode
+                if avec_dep and dep:
+                    st.session_state[f"dep_{cle}"] = dep
+                st.switch_page(PAGE[autre])
 
 
 def retirer_filtre():
@@ -907,7 +958,7 @@ def pont(texte, url):
         a, b = st.columns([5, 1.4], vertical_alignment="center")
         a.markdown(f"<div class='pont'>{ico('🔗')}<div><b>À relier</b> · {texte}</div></div>",
                    unsafe_allow_html=True)
-        b.page_link(PAGE[url], label=PAGE[url].title, icon=":material/arrow_forward:")
+        b.page_link(PAGE[url], label=TITRES[url], icon=":material/arrow_forward:")
 
 
 # ---------------------------------------------------------------------------
@@ -936,7 +987,7 @@ def p_accueil():
     R, EP, ECART = 150, 30, 7                    # rayon et épaisseur de l'anneau, écart entre domaines (degrés)
 
     pages = ORDRE[1:]
-    infos = REGISTRE_VISIBLE
+    infos = [r for r in REGISTRE_VISIBLE if PRINCIPALE.get(r["url"], r["url"]) == r["url"]]
     replies = st.session_state.setdefault("domaines_replies", set())
     sections = []
     for r in infos:
@@ -996,7 +1047,7 @@ def p_accueil():
                f"<text x='{cx}' y='{cy + 16}' text-anchor='middle' font-size='26' font-weight='800' fill='{ORANGE}'"
                " font-family='Inter, sans-serif' letter-spacing='-0.5'>du collaborateur</text>"
                f"<text x='{cx}' y='{cy + 44}' text-anchor='middle' font-size='12' fill='#8C8C8C'"
-               f" font-family='Inter, sans-serif'>{len(pages)} analyses · {len(sections)} domaines</text>")
+               f" font-family='Inter, sans-serif'>{len(pages)} pages · {len(sections)} domaines</text>")
     svg = f"<svg width='{L}' height='{H}'>{''.join(svg)}</svg>"
 
     regles = []
@@ -1075,7 +1126,7 @@ def p_accueil():
             if nom in replies:
                 continue
             with st.container(key=f"cercle-{i}"):
-                st.page_link(pg, label=pg.title)
+                st.page_link(pg, label=VUES[pg.url_path][0] if pg.url_path in VUES else pg.title)
 
     st.markdown("<div class='acc-pc-titre'>Parcours guidés</div><div class='acc-sous' style='text-align:center'>"
                 "Trois questions de la DRH, chacune déroulée en quelques pages avec la lecture des chiffres.</div>",
@@ -1113,7 +1164,7 @@ def p_vue_ensemble():
         c = st.columns([1.0, 1.6, 1.6, 2, 1.4])
         c[0].markdown(f"<div class='bandeau' style='margin-top:30px'>{ico(icone)}{theme}</div>", unsafe_allow_html=True)
         with c[0].container(key=f"vers-{url}"):
-            st.page_link(PAGE[url], label="Analyser", icon=":material/arrow_forward:", help=PAGE[url].title)
+            st.page_link(PAGE[url], label="Analyser", icon=":material/arrow_forward:", help=TITRES[url])
         return c
 
     # Collaborateurs
@@ -1220,7 +1271,7 @@ def p_demographie():
                                  mode="lines+markers", line=dict(color=JAUNE, width=3)))
         fig.add_trace(go.Scatter(x=ab["periode"], y=ab["taux_absenteisme"], name="Taux d'absentéisme",
                                  mode="lines+markers", line=dict(color=GRIS, dash="dot")))
-        fig.update_layout(title="Départs et absentéisme par période", yaxis_tickformat=".0%")
+        fig.update_layout(title="Départs et absentéisme par période", yaxis_tickformat="~%")
         graphique(st, fig, 240)
 
     c1, c2, c3 = st.columns([1, 1.3, 1.5])
@@ -1277,7 +1328,7 @@ def p_diversite():
         fig = px.area(fc, x="periode", y="p", title="% de femmes parmi les cadres", markers=True,
                       text=fc["p"].map(pct), color_discrete_sequence=[JAUNE])
         graphique(st, fig.update_traces(textposition="top center").update_layout(
-            xaxis_title=None, yaxis_title=None, yaxis_tickformat=".0%"), 270)
+            xaxis_title=None, yaxis_title=None, yaxis_tickformat="~%"), 270)
     with carte(c4):
         ga = cur.groupby(["grade", "tranche_age"]).size().reset_index(name="n")
         graphique(st, px.bar(ga, x="grade", y="n", color="tranche_age", title="Grade × tranche d'âge",
@@ -1819,7 +1870,7 @@ def p_absenteisme():
                                          text=[pct(v, 2) for v in tend[nom_]] if nom_ == "Ensemble" else None,
                                          textposition="top center"))
         fig.data[0].mode = "lines+markers+text"
-        fig.update_yaxes(tickformat=".1%")
+        fig.update_yaxes(tickformat="~%")
         e_ = evolution(abs_per, per)
         fig.update_layout(title="Tendance du taux d'absentéisme"
                                 + (f" · {'+' if (abs_per.iloc[-1] - abs_per.iloc[0]) >= 0 else '−'}"
@@ -1864,7 +1915,7 @@ def p_absenteisme():
                                  text=dep["eff"], textposition="top center", line=dict(color=JAUNE, width=3)), secondary_y=False)
         fig.add_trace(go.Scatter(x=dep.index, y=dep["taux"], name="Taux d'absentéisme", mode="lines+markers",
                                  line=dict(color=GRIS, dash="dot")), secondary_y=True)
-        fig.update_yaxes(tickformat=".1%", secondary_y=True)
+        fig.update_yaxes(tickformat="~%", secondary_y=True)
         fig.update_layout(title="Effectif et taux d'absentéisme par département")
         graphique(st, fig, 300)
     with carte(c3):
@@ -2025,7 +2076,7 @@ def p_analyse_departs():
         gp = h[h["genre"].isin(["F", "M"])].groupby(["periode", "genre"])["target"].mean().reset_index()
         fig = px.line(gp, x="periode", y="target", color="genre", markers=True, title="Taux de départ par genre",
                       color_discrete_map=COULEURS_GENRE, line_dash="genre", line_dash_map={"F": "dot", "M": "solid"})
-        graphique(st, fig.update_layout(xaxis_title=None, yaxis_title=None, yaxis_tickformat=".0%"), 280)
+        graphique(st, fig.update_layout(xaxis_title=None, yaxis_title=None, yaxis_tickformat="~%"), 280)
     with carte(c2):
         dd = hc.groupby("departement")["target"].agg(taux="mean", departs="sum", n="size")
         dd = dd[dd["n"] >= 50].sort_values("taux", ascending=False).head(6).sort_values("taux").reset_index()
@@ -2081,7 +2132,7 @@ def _bloc_capacite(act, capacite):
                         name="Ciblage au hasard")
         fig.add_vline(x=n, line_color=JAUNE, line_width=3)
         fig.update_layout(title="Part des départs couverte selon le nombre de personnes accompagnées",
-                          yaxis=dict(tickformat=".0%"), xaxis_title="collaborateurs accompagnés")
+                          yaxis=dict(tickformat="~%"), xaxis_title="collaborateurs accompagnés")
         graphique(st, fig, 300)
     rep1, rep2 = st.columns(2)
     with carte(rep1):
@@ -2128,7 +2179,7 @@ def p_anticipation():
                       annotation_text=f"taux moyen {pct(taux['departs'].sum() / taux['effectif'].sum(), 0)}",
                       annotation_position="top right")
         fig.update_layout(title="Taux de départ observé par niveau (trait : écart entre cohortes)",
-                          yaxis=dict(tickformat=".0%", range=[0, t["taux_max"].max() * 1.35]))
+                          yaxis=dict(tickformat="~%", range=[0, t["taux_max"].max() * 1.35]))
         graphique(st, fig.update_layout(xaxis_title=None, yaxis_title=None), 320, False)
     with carte(c2):
         lect = pd.DataFrame({
@@ -2265,8 +2316,8 @@ def _profil_departement_corps(per):
                                   secondary_y=True)
                     fig.add_trace(go.Scatter(x=ab.index, y=ab.values, name="Taux d'absentéisme", mode="lines+markers",
                                              line=dict(color=JAUNE, width=3)), secondary_y=False)
-                    fig.update_yaxes(tickformat=".1%", secondary_y=False)
-                    fig.update_yaxes(tickformat=".0%", secondary_y=True)
+                    fig.update_yaxes(tickformat="~%", secondary_y=False)
+                    fig.update_yaxes(tickformat="~%", secondary_y=True)
                     fig.update_layout(title="Taux d'absentéisme et variation d'une période à l'autre")
                     graphique(st, fig, 280)
             elif vue == "Analyse des départs":
@@ -3026,7 +3077,7 @@ def fil_conversation(url, hauteur=230):
     hist = st.session_state.setdefault("assistant_hist", [])
     for i, h in enumerate(hist):
         if h["url"] in PAGE and (i == 0 or hist[i - 1]["url"] != h["url"]):
-            st.markdown(f"<div class='ast-page'>{PAGE[h['url']].title}</div>", unsafe_allow_html=True)
+            st.markdown(f"<div class='ast-page'>{TITRES[h['url']]}</div>", unsafe_allow_html=True)
         with st.chat_message("user", avatar=":material/person:"):
             st.text(h["question"])
         with st.chat_message("assistant", avatar=":material/insights:"):
@@ -3047,7 +3098,7 @@ def fil_conversation(url, hauteur=230):
                     st.button(sug, key=f"ast-sug-{i}-{k}", on_click=poser, args=(sug, url),
                               icon=":material/subdirectory_arrow_right:")
             if h["page"] in PAGE and h["page"] != url:
-                st.page_link(PAGE[h["page"]], label=f"Ouvrir « {PAGE[h['page']].title} »", icon=":material/arrow_forward:")
+                st.page_link(PAGE[h["page"]], label=f"Ouvrir « {TITRES[h['page']]} »", icon=":material/arrow_forward:")
 
 
 CSS_PANNEAU = f"""<style>
@@ -3104,7 +3155,7 @@ def panneau_assistant(url):
                       help="Poser une question sur cette page")
         return
     ctx = contexte_page(url)
-    portee = [PAGE[url].title]
+    portee = [TITRES[url]]
     if ctx["periode"]:
         portee.append(ctx["periode"])
     if url in ("absences-departement", "profil-departement"):
@@ -3180,7 +3231,7 @@ def p_recommandations():
                        f"<div class='reco-action'><b>Action :</b> {a['action']}</div>"
                        f"<div class='note'>Indicateur de suivi : {a['indicateur']}</div>", unsafe_allow_html=True)
             if a.get("page") in PAGE:
-                dr.page_link(PAGE[a["page"]], label=f"Voir : {PAGE[a['page']].title}", icon=":material/arrow_forward:")
+                dr.page_link(PAGE[a["page"]], label=f"Voir : {TITRES[a['page']]}", icon=":material/arrow_forward:")
 
 
 
@@ -3333,7 +3384,16 @@ REGISTRE = [
     ("Données", "Exports", p_exports, "exports", "download", False),
 ]
 
+def animer():
+    """Chiffres clés qui défilent, graphiques qui se dessinent et menu en français (script commun à toutes les pages)."""
+    with st.container(key="chiffres-animes"):
+        st.html(Path(__file__).resolve().parent / "animations.html", unsafe_allow_javascript=True)
+    st.html("<style>[data-testid='stLayoutWrapper']:has(> .st-key-chiffres-animes) {display: none;}"
+            ".valeur, .indic-val, .cx-v {font-variant-numeric: tabular-nums;}</style>")
+
+
 if not auth.utilisateur():
+    animer()
     # Toutes les adresses mènent à la connexion : un lien partagé (page + réglages) est ainsi conservé,
     # et la page demandée s'ouvre directement une fois connecté.
     connexion = [st.Page(lambda: auth.page_connexion(len(REGISTRE)), title="Connexion", icon=":material/lock:", url_path="connexion",
@@ -3347,16 +3407,21 @@ REGISTRE_VISIBLE = []
 for sec, titre, fn, url, icone, reserve in REGISTRE:
     if reserve and not auth.peut_voir_nominatif():
         continue                                  # page absente de la navigation : inaccessible, même par l'URL
-    REGISTRE_VISIBLE.append({"numero": len(REGISTRE_VISIBLE) + 1, "section": sec, "titre": titre, "fn": fn,
+    # les vues d'une même page partagent son numéro
+    numero = next((r["numero"] for r in REGISTRE_VISIBLE if r["url"] == PRINCIPALE.get(url)),
+                  max((r["numero"] for r in REGISTRE_VISIBLE), default=0) + 1)
+    REGISTRE_VISIBLE.append({"numero": numero, "section": sec, "titre": titre, "fn": fn,
                              "url": url, "icone": icone})
 PAGE = {r["url"]: st.Page(r["fn"], title=r["titre"], icon=f":material/{r['icone']}:", url_path=r["url"])
         for r in REGISTRE_VISIBLE}
 ACCUEIL = st.Page(p_accueil, title="Accueil", icon=":material/home:", url_path="accueil", default=True)
-ORDRE = [ACCUEIL] + [PAGE[r["url"]] for r in REGISTRE_VISIBLE]
-SECTIONS = {"": [ACCUEIL, PAGE["vue-ensemble"], PAGE["recommandations"], PAGE["simulateur"]]}
-for r in (x for x in REGISTRE_VISIBLE if x["section"] != "Pilotage"):
+TITRES = {r["url"]: r["titre"] for r in REGISTRE_VISIBLE}
+ORDRE = [ACCUEIL] + [PAGE[r["url"]] for r in REGISTRE_VISIBLE if PRINCIPALE.get(r["url"], r["url"]) == r["url"]]
+SECTIONS = {"": [ACCUEIL]}
+for r in REGISTRE_VISIBLE:
     SECTIONS.setdefault(r["section"], []).append(PAGE[r["url"]])
 COURANTE = st.navigation(SECTIONS, position="top")
+animer()
 COURANTE.run()
 if COURANTE.url_path in PAGES_ASSISTANT:
     panneau_assistant(COURANTE.url_path)
