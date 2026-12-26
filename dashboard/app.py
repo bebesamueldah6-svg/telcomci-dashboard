@@ -4,6 +4,7 @@ Une page d'accueil et quinze pages thématiques, appliquées aux données Telcom
 Lancement local :  streamlit run dashboard/app.py
 """
 import base64
+import html
 import re
 from pathlib import Path
 from urllib.parse import urlencode
@@ -2836,6 +2837,12 @@ def repondre_calcul(r):
             lignes.append(phrase + ".")
             if res["n"] < 10 and m.cle not in SOMMES:
                 lignes.append(note_ast("Attention : moins de 10 collaborateurs, résultat à interpréter avec prudence."))
+    if r.repartition and len(serie):
+        r.tableau = {"titre": f"{maj(nom)}{pour} par {r.repartition[0]}", "entete": maj(r.repartition[0]), "mesure": maj(nom), "format": m.format,
+                     "lignes": [(html.unescape(str(k)), float(v), int(tailles[k])) for k, v in serie.items()], "perimetre": html.unescape(re.sub(r"<[^>]+>", "", " · ".join(compris)))}
+    elif not r.repartition and lignes and "**" in lignes[0]:
+        r.tableau = {"titre": f"{maj(nom)}{pour}", "entete": "Périmètre", "mesure": maj(nom), "format": m.format,
+                     "lignes": [(", ".join(libs) or "Toute l'entreprise", float(res["valeur"]), int(res["n"]))], "perimetre": html.unescape(re.sub(r"<[^>]+>", "", " · ".join(compris)))}
     if m.cle == "ecart_fh":
         lignes.append(note_ast("Positif : les hommes gagnent plus. Écart brut, sans tenir compte du grade ni de l'ancienneté : "
                                "la page Équité salariale compare à grade égal."))
@@ -2882,8 +2889,15 @@ def r_individu(r):
     return "\n\n".join(txt), None, "fiche-collaborateur"
 
 
-def r_resume(ctx):
-    """Chiffres clés de la page affichée, avec ses réglages (période, département, filtre)."""
+def r_resume(ctx, demande=None):
+    """Chiffres clés de la page affichée, avec ses réglages ou les filtres cités dans la question (« stats du DEP04 »)."""
+    ctx, extra = dict(ctx), dict(demande.filtres) if demande else {}
+    if demande and demande.periode:
+        ctx["periode"] = demande.periode
+    if extra:
+        ctx["dep"] = "Tous" if "departement" in extra else ctx.get("dep")
+        if ctx.get("page") not in PAGES_ASSISTANT or not PAGES_ASSISTANT[ctx["page"]][1]:
+            ctx["page"] = "vue-ensemble"                  # page sans chiffres clés filtrables : indicateurs généraux
     url = ctx.get("page")
     if url not in PAGES_ASSISTANT:
         return moteur_aide(), None, None
@@ -2908,7 +2922,8 @@ def r_resume(ctx):
             r.filtres["departement"] = ctx["dep"]
         if ctx.get("filtre"):
             r.filtres[ctx["filtre"][0]] = ctx["filtre"][1]
-        portee = list(r.filtres.values())
+        r.filtres.update(extra)
+        portee = [demande.libelles[c_] if demande and c_ in extra else v for c_, v in r.filtres.items()]
         res = moteur.calculer(r, DF, PERIODES, PERIODES_HIST, ORDRES_MOTEUR)
         if pd.isna(res["valeur"]) or (res["n"] < GROUPE_MIN and not auth.peut_voir_nominatif()):
             continue
@@ -2938,7 +2953,8 @@ def moteur_aide():
             "Combinez une **mesure** (taux de départ, salaire, absences, âge…), des **filtres** (DEP04, G3, CDD, femmes, Bouaké, "
             "Bac+5, moins de 30 ans, technicien réseau, 2023 S1…) et une **comparaison** (par grade, DEP04 et DEP06, depuis 2022, "
             "top 3 des villes…).\n\nVous pouvez enchaîner : « Taux de départ des CDD ? », puis « et par grade ? ». "
-            "« Résume cette page » donne l'essentiel, « C'est quoi le taux de départ ? » donne la définition.")
+            "« Résume cette page » ou « stats du DEP04 » donne l'essentiel, « C'est quoi le taux de départ ? » donne la définition, "
+            "et « Exporte un rapport du DEP04 » prépare un PDF (ou un classeur Excel).")
 
 
 def suggestions(question, r=None, url=None, n=3):
@@ -2985,12 +3001,57 @@ def propositions(question, ctx, precedente):
     return choix, confiance if choix and choix[0][1] == lectures[0] else 0.0
 
 
+def r_export(r, ctx, precedente):
+    """Fichier demandé dans la conversation : bilan PDF, classeur Excel ou tableau de la réponse précédente.
+    Mêmes contenus et mêmes règles de confidentialité que la page Exports."""
+    if r.cle == "reponse":
+        if precedente is None or precedente.tableau is None:
+            return "Il n'y a pas encore de réponse chiffrée à exporter. Posez d'abord une question, ou demandez un rapport.", []
+        return "Voici le tableau de la réponse précédente.", [fichier_reponse(precedente.tableau)]
+    dep = r.filtres.get("departement") or (ctx.get("dep") if ctx.get("dep") != "Tous" else None)
+    per = r.periode or ctx.get("periode") or PERIODES[-1]
+    deps = dep if isinstance(dep, list) else [dep] if dep else []
+    nom_dep = " et ".join(deps) if deps else "Tous les départements"
+    d = DF[DF["departement"].isin(deps)] if deps else DF
+    st.toast("Préparation du fichier… (jusqu'à une minute après un redémarrage du site)", icon=":material/hourglass_top:")
+    act, _ = modele_risque()
+    sc = act[act["departement"].isin(deps)] if deps else act
+    taux, _, _ = fiabilite()
+    u, nominatif = auth.utilisateur(), auth.peut_voir_nominatif()
+    contexte = {"periode": per, "departement": nom_dep, "utilisateur": u["nom"], "role": auth.ROLES[u["role"]]["libelle"]}
+    suffixe = "_".join([per.replace(" ", "_")] + deps)
+    if r.cle == "excel":
+        contenu = exports.excel(d, sc, taux, audit(), contexte, nominatif)
+        texte = (f"Votre **classeur Excel** est prêt : {nom_dep}, {per}. Il contient les indicateurs, les tableaux par département et "
+                 "par grade, le turnover et l'anticipation" + (", avec la liste nominative." if nominatif else ", sans donnée individuelle."))
+        f = ("Télécharger le classeur (.xlsx)", contenu, f"TelcomCI_RH_{suffixe}.xlsx", MIME_XLSX)
+    else:
+        contenu = synthese_pdf(d, sc, taux, per, contexte, nominatif)
+        texte = (f"Votre **rapport PDF** est prêt : {nom_dep}, {per}. Il contient la synthèse, les effectifs, la rémunération, "
+                 "l'absentéisme, les départs et le plan d'action. Aucune donnée individuelle.")
+        f = ("Télécharger le rapport (.pdf)", contenu, f"TelcomCI_bilan_RH_{suffixe}.pdf", "application/pdf")
+    ignores = [lib for col, lib in r.libelles.items() if col != "departement"]
+    if ignores:
+        texte += "\n\n" + note_ast(f"Un rapport se limite à un département et à une période : {', '.join(ignores)} n'a pas été pris en "
+                                   "compte. Pour ce groupe, posez la question puis demandez « exporte ce résultat ».")
+    return "\n\n".join([texte] + [note_ast(x) for x in r.remarques]), [f]
+
+
+MIME_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def fichier_reponse(t):
+    """Tableau d'une réponse en Excel : (libellé, contenu, nom, type)."""
+    nom = re.sub(r"[^a-z0-9]+", "_", moteur.normaliser(t["titre"])).strip("_")[:60]
+    return ("Télécharger en Excel", exports.tableau(t), f"TelcomCI_{nom}.xlsx", MIME_XLSX)
+
+
 def repondre(question, ctx, precedente=None, lecture=None):
     """Question → {question, texte, fig, page, suggestions, requete, url} ; la réponse est gardée telle quelle dans l'historique."""
     url = ctx.get("page")
     directe = None if lecture else next((fn for q, fn in QUESTIONS if q == question), None)
     r = moteur.Requete("catalogue") if directe else moteur.analyser(question, DF, PERIODES, PERIODES_HIST, ctx, precedente, lecture)
-    sug, fig, page, choix = [], None, None, []
+    sug, fig, page, choix, fichiers = [], None, None, [], []
     if directe:
         texte, fig, page = directe()
     elif r.type == "catalogue":
@@ -3003,7 +3064,11 @@ def repondre(question, ctx, precedente=None, lecture=None):
         texte, page = f"**{maj(r.mesure.libelle)}** : {r.mesure.definition}", r.mesure.page
         sug = [f"{maj(r.mesure.libelle)} par département"]
     elif r.type == "resume":
-        texte, fig, page = r_resume(ctx)
+        texte, fig, page = r_resume(ctx, r)
+    elif r.type == "export":
+        texte, fichiers = r_export(r, ctx, precedente)
+        if not fichiers:
+            sug = ["Exporte un rapport PDF", "Taux de départ par département"]
     elif r.type == "individu":
         texte, fig, page = r_individu(r)
     elif r.type == "inconnu":
@@ -3025,12 +3090,14 @@ def repondre(question, ctx, precedente=None, lecture=None):
         sug = [] if choix else ["Taux de départ par performance"] if r.cle == "lien" else suggestions(question, r, url)
     else:
         texte, fig, page = repondre_calcul(r)
+        if r.tableau is not None:
+            fichiers = [fichier_reponse(r.tableau)]
         if lecture is None and (r.inconnus or r.generique):      # réponse incertaine : autres lectures possibles
             autres, confiance = propositions(question, ctx, precedente)
             if r.inconnus or confiance >= nlp_assistant.SEUIL_SUR:
                 choix = [c_ for c_ in autres if r.mesure is None or c_[1] != r.mesure.cle][:2]
     return {"question": question, "texte": texte, "fig": fig, "page": page if page != url else None, "suggestions": sug,
-            "choix": choix, "origine": question, "requete": r, "url": url}
+            "choix": choix, "fichiers": fichiers, "origine": question, "requete": r, "url": url}
 
 
 def contexte_page(url):
@@ -3085,6 +3152,9 @@ def fil_conversation(url, hauteur=230):
             if h["fig"] is not None:
                 st.plotly_chart(fig_style(h["fig"], hauteur, len(h["fig"].data) > 1), width="stretch", config={"displayModeBar": False},
                                 key=f"ast-fig-{i}")
+            for k, (lib, contenu, nom, mime) in enumerate(h["fichiers"]):
+                st.download_button(lib, contenu, nom, mime, key=f"ast-fichier-{i}-{k}", icon=":material/download:", on_click="ignore",
+                                   type="primary" if h["requete"].type == "export" else "tertiary")
             if h["choix"] and i == len(hist) - 1:
                 if h["requete"].type != "inconnu":
                     st.markdown("Vous pensiez peut-être à :")

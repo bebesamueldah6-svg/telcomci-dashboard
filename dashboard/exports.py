@@ -41,6 +41,18 @@ def indicateurs_par_periode(df):
     return t.reset_index().rename(columns={"periode": "Période"})
 
 
+GROUPE_MIN = 5            # un groupe plus petit pourrait révéler la situation d'une personne
+
+
+def masquer(t, effectif, cles):
+    """Profil sans accès nominatif : pour un groupe de moins de GROUPE_MIN personnes, seul l'effectif reste."""
+    petits = t[effectif] < GROUPE_MIN
+    autres = [c for c in t.columns if c not in cles + [effectif]]
+    t = t.astype({c: float for c in autres})
+    t.loc[petits, autres] = np.nan
+    return t
+
+
 def par_departement(cur):
     g = cur.groupby("departement")
     return pd.DataFrame({
@@ -62,8 +74,9 @@ def remuneration_par_grade(cur):
                       "1er quartile": g.quantile(.25), "Médiane": g.median(), "3e quartile": g.quantile(.75),
                       "Part sous 90 % de la référence": cur.groupby("grade")["ratio_salaire_reference"].apply(
                           lambda s: (s < 0.9).mean())})
-    fh = cur[cur["genre"].isin(["F", "M"])].groupby(["grade", "genre"])["salaire_mensuel"].median().unstack()
-    n = cur[cur["genre"].isin(["F", "M"])].groupby(["grade", "genre"]).size().unstack()
+    fh = cur[cur["genre"].isin(["F", "M"])].groupby(["grade", "genre"])["salaire_mensuel"].median().unstack().reindex(columns=["F", "M"])
+    n = cur[cur["genre"].isin(["F", "M"])].groupby(["grade", "genre"]).size().unstack().reindex(columns=["F", "M"])
+    fh, n = fh.reindex(t.index), n.reindex(t.index)
     t["Écart médian F/H"] = np.where((n["F"] >= 10) & (n["M"] >= 10), fh["F"] / fh["M"] - 1, np.nan)
     return t.reset_index().rename(columns={"grade": "Grade"})
 
@@ -290,7 +303,8 @@ def excel(df, scores, taux_niveaux, qualite, contexte, nominatif):
     """Construit le classeur. `contexte` : dict(periode, departement, utilisateur, role)."""
     cur = df[df["periode"] == contexte["periode"]]
     perimetre = contexte["departement"]
-    sc = scores if perimetre.startswith("Tous") else scores[scores["departement"] == perimetre]
+    sc = scores                                        # déjà limité au périmètre par l'appelant
+    pub = (lambda t, *_: t) if nominatif else masquer
     feuilles = {}
     lisez = [("Rapport", "Pilotage RH TelcomCI : export des indicateurs"),
              ("Exporté le", datetime.now().strftime("%d/%m/%Y %H:%M")),
@@ -307,10 +321,10 @@ def excel(df, scores, taux_niveaux, qualite, contexte, nominatif):
              ("Données manquantes", "Une valeur non renseignée n'est jamais comptée comme une valeur faible.")]
     feuilles["Lisez-moi"] = (pd.DataFrame(lisez, columns=["Élément", "Valeur"]), "Contexte, définitions et confidentialité")
     feuilles["Synthèse par période"] = (indicateurs_par_periode(df), "Indicateurs clés pour chaque photographie semestrielle")
-    feuilles["Départements"] = (par_departement(cur), f"Indicateurs par département au {contexte['periode']}")
-    feuilles["Rémunération par grade"] = (remuneration_par_grade(cur), "Distribution des salaires par grade "
+    feuilles["Départements"] = (pub(par_departement(cur), "Effectif", ["Département"]), f"Indicateurs par département au {contexte['periode']}")
+    feuilles["Rémunération par grade"] = (pub(remuneration_par_grade(cur), "Effectif", ["Grade"]), "Distribution des salaires par grade "
                                           "(écart F/H si au moins 10 personnes de chaque genre)")
-    feuilles["Turnover par cohorte"] = (turnover(df), "Effectif, départs et taux de départ par cohorte et département")
+    feuilles["Turnover par cohorte"] = (pub(turnover(df), "Effectif de la cohorte", ["Cohorte", "Département"]), "Effectif, départs et taux de départ par cohorte et département")
     t = taux_niveaux.reset_index().rename(columns={
         "niveau": "Niveau", "effectif": "Effectif en validation", "departs": "Départs observés",
         "taux": "Taux de départ observé", "part_des_departs": "Part des départs", "taux_min": "Taux observé min",
@@ -321,7 +335,7 @@ def excel(df, scores, taux_niveaux, qualite, contexte, nominatif):
     agg = agg.reindex(columns=["Très élevé", "Élevé", "Modéré", "Faible"], fill_value=0)
     agg["Effectif"] = agg.sum(axis=1)
     agg["Part Très élevé + Élevé"] = (agg["Très élevé"] + agg["Élevé"]) / agg["Effectif"]
-    feuilles["Anticipation par département"] = (agg.reset_index().rename(columns={"departement": "Département"}),
+    feuilles["Anticipation par département"] = (pub(agg.reset_index().rename(columns={"departement": "Département"}), "Effectif", ["Département"]),
                                                 "Répartition des collaborateurs au 31/12/2024 par niveau de risque")
     if nominatif:
         nomi = sc.sort_values("probabilite", ascending=False)[
@@ -384,6 +398,32 @@ def excel(df, scores, taux_niveaux, qualite, contexte, nominatif):
 # ---------------------------------------------------------------------------
 # PDF
 # ---------------------------------------------------------------------------
+def tableau(t):
+    """Réponse de l'assistant en Excel : une feuille avec le titre, le périmètre et les valeurs brutes mises en forme."""
+    from openpyxl import Workbook
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Réponse"
+    ws["A1"], ws["A2"] = t["titre"], t["perimetre"]
+    ws["A1"].font, ws["A2"].font = Font(bold=True, size=14), Font(color="595959", italic=True)
+    formats = {"pct": "0.0%", "pct2": "0.00%", "dec": "0.0", "dec2": "0.00"}
+    for j, x in enumerate([t["entete"], t["mesure"] + (" (FCFA)" if t["format"] == "fcfa" else ""), "Collaborateurs"], 1):
+        c = ws.cell(4, j, x)
+        c.font, c.fill = Font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="000000")
+        c.alignment = Alignment(horizontal="left" if j == 1 else "right", vertical="center", wrap_text=True)
+    for i, ligne in enumerate(t["lignes"], 5):
+        for j, x in enumerate(ligne, 1):
+            ws.cell(i, j, x)
+        ws.cell(i, 2).number_format = formats.get(t["format"], "#,##0")
+        ws.cell(i, 3).number_format = "#,##0"
+    ws.column_dimensions["A"].width, ws.column_dimensions["B"].width, ws.column_dimensions["C"].width = 34, 30, 16
+    ws.row_dimensions[4].height = 32
+    ws.freeze_panes = "A5"
+    f = io.BytesIO()
+    wb.save(f)
+    return f.getvalue()
+
+
 def pdf(synthese, kpis, alertes, niveaux, departements, contexte, nominatif):
     """Synthèse exécutive de 2 pages. `kpis` : liste (libellé, valeur, détail)."""
     from reportlab.lib import colors

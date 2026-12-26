@@ -37,6 +37,8 @@ Navigation en haut de page par domaine. Les 19 analyses sont réunies en 14 page
 - Compréhension en cascade : les règles d'abord (`assistant.py`), qui extraient aussi exactement département, grade, période, etc. ; si elles échouent, un modèle sémantique multilingue (`nlp_assistant.py`) reconnaît la demande. Sûr de lui, il répond en annonçant « J'ai compris : … » ; sinon il propose jusqu'à trois lectures. Il choisit la question, jamais le chiffre.
 - Modèle : `multilingual-e5-small` (licence MIT), réduit au français et à l'anglais et compressé à 31 Mo (`modele_e5/`, recette dans `outils/alleger_modele.py`). Il tourne dans l'application. En validation croisée, la bonne lecture est proposée dans 84 % des cas (67 % avec des n-grammes) et les réponses directes sont justes à 93 %.
 - Pour l'enrichir : ajouter des formulations dans `phrases_assistant.py`. Pour l'évaluer : `python tests/comparer_approches.py --croisee`, ou avec des questions d'utilisateurs saisies dans `tests/questions_externes.csv`.
+- « Exporte un rapport du DEP04 » prépare le bilan PDF, « classeur Excel du DEP04 » le classeur, avec la période et le département cités ou ceux de la page. Chaque réponse chiffrée se télécharge aussi en Excel. « Stats » ou « stats du DEP04 » donne l'essentiel.
+- Dans le PDF, et dans le classeur du profil Direction, les groupes de moins de 5 personnes ne sont pas détaillés.
 - Aucun service externe : les chiffres sont calculés sur les données du dashboard, aucune donnée ne quitte l'application.
 - Profil Direction : aucune donnée individuelle, et pas de résultat pour un groupe de moins de 5 personnes.
 - Tests : `pip install pytest` puis `python -m pytest tests` (questions de référence dans `tests/questions_assistant.py`).
