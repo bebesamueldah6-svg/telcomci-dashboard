@@ -110,8 +110,10 @@ def _icone(nom, taille=0.9, teinte="sombre"):
     return Image(str(f), width=taille * cm, height=taille * cm) if f.exists() else Spacer(taille * cm, taille * cm)
 
 
-def _barres_h(serie, titre, fmt, largeur=8.6, hauteur=6.2, surligner="max"):
-    serie = serie.dropna().sort_values()
+def _barres_h(serie, titre, fmt, largeur=8.6, hauteur=6.2, surligner="max", trier=True):
+    """trier=False : garde l'ordre de la série, de haut en bas (grades, tranches d'âge)."""
+    serie = serie.dropna()
+    serie = serie.sort_values() if trier else serie[::-1]
     if serie.empty:                    # petit département : aucun groupe assez grand pour être publié
         return Paragraph(f"<b>{titre}</b><br/>Effectif insuffisant pour publier ce graphique.", S["petit"])
     fig, ax = plt.subplots(figsize=(largeur / 2.54, hauteur / 2.54))
@@ -119,12 +121,15 @@ def _barres_h(serie, titre, fmt, largeur=8.6, hauteur=6.2, surligner="max"):
     couleurs = [ORANGE if k == cible else GRIS_CLAIR for k in serie.index]
     ax.barh(serie.index.astype(str), serie.values, color=couleurs, height=.62)
     for i, v in enumerate(serie.values):
-        ax.text(v, i, " " + fmt(v), va="center", fontsize=7.5, color="#333333")
+        ax.text(max(v, 0), i, " " + fmt(v), va="center", fontsize=7.5, color="#333333")
     ax.set_title(titre)
     ax.xaxis.set_visible(False)
     ax.spines["bottom"].set_visible(False)
     ax.tick_params(axis="y", length=0, labelsize=8)
-    ax.set_xlim(0, serie.max() * 1.25 if serie.max() > 0 else 1)
+    bas, haut = min(serie.min(), 0), max(serie.max(), 0)
+    ax.set_xlim(bas * 1.05, haut + (haut - bas) * .25 if haut > bas else 1)
+    if bas < 0:
+        ax.axvline(0, color="#BDBDBD", linewidth=.8)
     return _png(fig, largeur, hauteur)
 
 
@@ -331,7 +336,7 @@ def _delta(a, b, inverse=False, points=False, unite=""):
             return "", None
         d = e
         txt = f"{'▲' if e > 0 else '▼' if e < 0 else '='} {pct(abs(e))}"
-    bon = None if d == 0 else ((d > 0) != inverse)
+    bon = None if d == 0 else bool((d > 0) != inverse)
     return txt + " vs semestre précédent", bon
 
 

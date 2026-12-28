@@ -188,6 +188,7 @@ class Requete:
     inconnus: list = field(default_factory=list)
     remarques: list = field(default_factory=list)
     tableau: object = None                                 # résultat calculé, pour le téléchargement
+    sujet: str = ""                                        # export : page visée par le rapport (« rapport sur l'absentéisme »)
 
     @property
     def libelles_filtres(self):
@@ -239,6 +240,17 @@ STATS = r"\b(?:stats?|statistiques?|kpis?|indicateurs?|(?:des|les|quelques) chif
 # « par rapport à » n'est pas une demande de rapport
 EXPORT = (r"\bexport|\btelecharg|\bpdf\b|\bexcel\b|\bxlsx?\b|\bcsv\b|\bclasseur|\bimprim|\bbilan\b|"
           r"(?<!par )\brapports?\b(?! (?:a|au|aux|avec|entre)\b)")
+# rapport complet (bilan semestriel), et sujets qu'un rapport peut viser sans nommer une mesure
+BILAN = r"\bbilan\b|\bcomplet|\bglobal|\bgeneral|\bsemestriel|\brapports? (?:pdf )?rh\b|\btout(?:es)? les pages\b"
+SUJETS_RAPPORT = [
+    ("recommandations", r"recommand|plan d'action|\bactions?\b"),
+    ("equite-salariale", r"equite|egalite|inegalite|ecarts? (?:de |des )?(?:salai|remuner)|\b[hf] ?/ ?[hf]\b"),
+    ("diversite", r"diversite|parite|mixite|feminisation"),
+    ("demographie", r"demograph|pyramide|effectif"),
+    ("tendances", r"tendance|historique|evolution"),
+    ("caracteristiques-departs", r"profils? des depart|qui part"),
+    ("vue-ensemble", r"vue d'ensemble"),
+]
 CATALOGUE = [
     ("cout_depart", r"\bcoute?\w*\b.*\b(?:depart|turnover|demission)|simul"),
     ("actions", r"recommand|que faire|quoi faire|quelles? (?:sont les )?(?:action|mesure|priorite)s?\b|conseil(?!l)|"
@@ -475,10 +487,17 @@ def analyser(question, df, periodes, periodes_hist, contexte=None, precedente=No
         # « exporte ce résultat », « en Excel » juste après une réponse chiffrée : c'est elle que l'on veut
         reponse = re.search(r"\b(?:ca|cela|ceci|reponse|resultats?|tableau|graphique|csv|ce chiffre|ces chiffres)\b", t)
         complet = re.search(r"\brapports?\b|\bbilan\b|\bpdf\b|\bclasseur|\bcomplet", t)
-        suivi = precedente is not None and precedente.tableau is not None and not trouves
+        page = re.search(r"\bpages?\b", t)
+        sujet = next((url for url, motif in SUJETS_RAPPORT if re.search(motif, reste)), "") or next(
+            (me.page for me in MESURES if me.mots and any(re.search(rf"(?<![a-z]){mot}", reste) for mot in me.mots)), "")
+        suivi = precedente is not None and precedente.tableau is not None and not (trouves or page or sujet)
         if not complet and (reponse or suivi):
             return Requete("export", "reponse")
-        return demande("export", "excel" if re.search(r"\bexcel\b|\bxlsx?\b|\bclasseur|\bcsv\b", t) else "pdf")
+        if re.search(r"\bexcel\b|\bxlsx?\b|\bclasseur|\bcsv\b", t):
+            return demande("export", "excel")
+        x = demande("export", "bilan" if re.search(BILAN, t) and not page else "pdf")
+        x.sujet = sujet if x.cle == "pdf" else ""
+        return x
     r.repartition = r.repartition or _repartition(reste)
     if r.repartition is None and re.search(r"\b(?:evolu|tendance|au fil|historique|dans le temps|courbe|augmente|baisse|diminue|"
                                            r"progress|depuis)", reste) and not re.search(r"augmentation", reste) and not r.periode:

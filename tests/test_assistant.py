@@ -161,7 +161,7 @@ def test_script_accepte_par_streamlit():
 @pytest.mark.parametrize("question,cle,dep,periode", [
     ("exporte un rapport", "pdf", None, None),
     ("peux-tu me faire un rapport du DEP04 ?", "pdf", "DEP04", None),
-    ("tu peux faire un bilan pour 2023 S1", "pdf", None, "2023 S1"),
+    ("tu peux faire un bilan pour 2023 S1", "bilan", None, "2023 S1"),
     ("je veux le raport en pdf", "pdf", None, None),
     ("donne moi le classeur excel du DEP06", "excel", "DEP06", None),
     ("télécharge les données en excel", "excel", None, None),
@@ -232,3 +232,66 @@ def test_petits_groupes_masques_dans_les_exports(app):
     x, _ = reponse(app, "classeur excel du DEP01")
     ws = load_workbook(io.BytesIO(x["fichiers"][0][1]))["Rémunération par grade"]
     assert all(l[2] for l in ws.iter_rows(min_row=5, values_only=True) if l[0])
+
+
+@pytest.mark.parametrize("question,cle,sujet", [
+    ("exporte cette page", "pdf", ""),
+    ("rapport sur l'absentéisme du DEP04", "pdf", "absenteisme"),
+    ("fais-moi un rapport sur les salaires", "pdf", "salaires"),
+    ("exporte un rapport sur l'équité salariale", "pdf", "equite-salariale"),
+    ("rapport sur les départs des CDD", "pdf", "analyse-departs"),
+    ("rapport sur le risque de départ", "pdf", "anticipation"),
+    ("rapport sur la diversité", "pdf", "diversite"),
+    ("rapport complet du DEP04", "bilan", ""),
+    ("exporte le bilan global", "bilan", ""),
+])
+def test_sujet_du_rapport(app, question, cle, sujet):
+    r = app["moteur"].analyser(question, app["DF"], app["PERIODES"], app["PERIODES_HIST"])
+    assert (r.type, r.cle, r.sujet) == ("export", cle, sujet)
+
+
+def test_exporte_cette_page_apres_une_reponse(app):
+    """Après une réponse chiffrée, « exporte cette page » vise la page et non le tableau de la réponse."""
+    role("drh")
+    ctx = {"page": "absenteisme", "periode": "2024 S2", "dep": "Tous"}
+    x, _ = reponse(app, "absentéisme par grade", ctx)
+    y, _ = reponse(app, "exporte cette page", ctx, x["requete"])
+    assert "absenteisme" in y["fichiers"][0][2] and y["fichiers"][0][2].endswith(".pdf")
+
+
+def test_rapport_de_chaque_page(app):
+    """Un rapport par page, sur l'entreprise, un petit département et un filtre par clic."""
+    role("direction")
+    import rapport_page
+    for page in rapport_page.SUJETS:
+        for dep, filtre in [("Tous", None), ("DEP01", None), ("DEP04", ("genre", "F"))]:
+            per = "2024 S1" if page in ("analyse-departs", "caracteristiques-departs") else "2024 S2"
+            x, _ = reponse(app, "exporte cette page", {"page": page, "periode": per, "dep": dep, "filtre": filtre})
+            assert x["fichiers"][0][1][:5] == b"%PDF-", (page, dep, filtre)
+            assert (dep == "Tous") or dep.lower() in x["fichiers"][0][2]
+
+
+def test_rapport_refuse_pour_un_groupe_trop_petit(app):
+    role("direction")
+    s2 = app["DF"][(app["DF"]["periode"] == "2024 S2") & (app["DF"]["departement"] == "DEP01")]
+    grade = s2["grade"].value_counts().loc[lambda s: s < 5].index[0]
+    x, texte = reponse(app, "exporte cette page", {"page": "salaires", "periode": "2024 S2", "dep": "DEP01", "filtre": ("grade", grade)})
+    assert not x["fichiers"] and "moins de 5" in texte
+
+
+def test_rapport_petits_groupes_masques(app):
+    """Le salaire d'un grade de moins de 5 personnes ne sort jamais du rapport."""
+    import rapport_page
+    df = app["DF"]
+    act, _ = app["modele_risque"]()
+    don = rapport_page.Donnees(df, act, {"departement": "DEP01"}, "2024 S2", app["PERIODES"], app["PERIODES_HIST"])
+    s = don.serie(app["moteur"].PAR_CLE["salaire"], "grade", {})
+    tailles = don.tranche(app["moteur"].PAR_CLE["salaire"]).groupby("grade").size()
+    assert len(tailles) > len(s) and set(s.index) == set(tailles[tailles >= 5].index)
+
+
+def test_valeur_inconnue_n_est_pas_zero():
+    """Un écart non calculable (moins de 5 femmes) s'affiche « — » et surtout pas « 0,0 % »."""
+    import rapport_page
+    f = rapport_page.FORMATS["pct"]
+    assert (f(float("nan")), f(None), f(-0.0001), f(-0.03)) == ("—", "—", "0,0 %", "-3,0 %")

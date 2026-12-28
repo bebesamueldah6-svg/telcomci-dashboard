@@ -21,6 +21,7 @@ import nlp_assistant
 import auth
 import exports
 import rapport
+import rapport_page
 import qualite
 from anticipation import (FAMILLES, ORDRE_NIVEAUX, auc_validation, contributions, courbe_capacite, explication,
                           niveau_depuis_rang, rang_depuis_le_haut, taux_par_niveau, validation_temporelle,
@@ -2954,7 +2955,8 @@ def moteur_aide():
             "Bac+5, moins de 30 ans, technicien réseau, 2023 S1…) et une **comparaison** (par grade, DEP04 et DEP06, depuis 2022, "
             "top 3 des villes…).\n\nVous pouvez enchaîner : « Taux de départ des CDD ? », puis « et par grade ? ». "
             "« Résume cette page » ou « stats du DEP04 » donne l'essentiel, « C'est quoi le taux de départ ? » donne la définition, "
-            "et « Exporte un rapport du DEP04 » prépare un PDF (ou un classeur Excel).")
+            "« Exporte cette page » ou « rapport sur l'absentéisme du DEP04 » prépare un PDF court, et « rapport complet » le bilan "
+            "de tous les sujets (ou un classeur Excel).")
 
 
 def suggestions(question, r=None, url=None, n=3):
@@ -3008,6 +3010,13 @@ def r_export(r, ctx, precedente):
         if precedente is None or precedente.tableau is None:
             return "Il n'y a pas encore de réponse chiffrée à exporter. Posez d'abord une question, ou demandez un rapport.", []
         return "Voici le tableau de la réponse précédente.", [fichier_reponse(precedente.tableau)]
+    # sans sujet cité : celui de la page affichée ; « rapport complet » ou page sans rapport propre : bilan semestriel
+    sujet = "" if r.cle != "pdf" else r.sujet or (ctx.get("page") or "")
+    if sujet == "fiche-collaborateur":
+        return ("Cette page porte sur une seule personne : utilisez son bouton « Préparer la fiche entretien ». Je peux aussi "
+                "préparer un rapport complet ou un rapport sur un sujet, par exemple l'absentéisme."), []
+    if sujet in rapport_page.SUJETS:
+        return r_export_page(sujet, r, ctx)
     dep = r.filtres.get("departement") or (ctx.get("dep") if ctx.get("dep") != "Tous" else None)
     per = r.periode or ctx.get("periode") or PERIODES[-1]
     deps = dep if isinstance(dep, list) else [dep] if dep else []
@@ -3027,14 +3036,44 @@ def r_export(r, ctx, precedente):
         f = ("Télécharger le classeur (.xlsx)", contenu, f"TelcomCI_RH_{suffixe}.xlsx", MIME_XLSX)
     else:
         contenu = synthese_pdf(d, sc, taux, per, contexte, nominatif)
-        texte = (f"Votre **rapport PDF** est prêt : {nom_dep}, {per}. Il contient la synthèse, les effectifs, la rémunération, "
+        texte = (f"Votre **rapport complet** est prêt : {nom_dep}, {per}. Il contient la synthèse, les effectifs, la rémunération, "
                  "l'absentéisme, les départs et le plan d'action. Aucune donnée individuelle.")
-        f = ("Télécharger le rapport (.pdf)", contenu, f"TelcomCI_bilan_RH_{suffixe}.pdf", "application/pdf")
+        f = ("Télécharger le rapport complet (.pdf)", contenu, f"TelcomCI_bilan_RH_{suffixe}.pdf", "application/pdf")
     ignores = [lib for col, lib in r.libelles.items() if col != "departement"]
     if ignores:
         texte += "\n\n" + note_ast(f"Un rapport se limite à un département et à une période : {', '.join(ignores)} n'a pas été pris en "
                                    "compte. Pour ce groupe, posez la question puis demandez « exporte ce résultat ».")
     return "\n\n".join([texte] + [note_ast(x) for x in r.remarques]), [f]
+
+
+def r_export_page(sujet, r, ctx):
+    """Rapport court sur un sujet, avec la période, le département et le filtre par clic de la page, ou ceux de la question."""
+    filtres, libelles = {}, {}
+    if ctx.get("dep") not in (None, "Tous"):
+        filtres["departement"] = libelles["departement"] = ctx["dep"]
+    if ctx.get("filtre"):
+        col, val = ctx["filtre"]
+        filtres[col], libelles[col] = val, f"{DIMENSIONS.get(col, col)} : {rapport_page.NOMS_GENRE.get(val, val)}"
+    filtres.update(r.filtres)
+    libelles.update(r.libelles)
+    st.toast("Préparation du rapport… (jusqu'à une minute après un redémarrage du site)", icon=":material/hourglass_top:")
+    act, _ = modele_risque()
+    taux, _, _ = fiabilite()
+    per = PERIODES[-1] if sujet == "anticipation" else r.periode or ctx.get("periode") or PERIODES[-1]
+    contenu = rapport_page.construire(sujet, DF, act, taux, filtres, list(libelles.values()), per, PERIODES, PERIODES_HIST,
+                                      ORDRES_MOTEUR, DATES_LIB.to_dict(), {"utilisateur": auth.utilisateur()["nom"]},
+                                      auth.peut_voir_nominatif())
+    titre, portee = rapport_page.SUJETS[sujet]["titre"], ", ".join(list(libelles.values()) or ["tous les départements"])
+    if contenu is None:
+        return (f"Ce groupe ({portee}, {per}) compte moins de {GROUPE_MIN} personnes : je ne peux pas en faire un rapport sans "
+                "exposer des situations individuelles."), []
+    texte = (f"Votre rapport **{titre}** est prêt : {portee}, {per}. Il contient les chiffres clés"
+             + (", les graphiques et le tableau du sujet" if rapport_page.SUJETS[sujet]["graphes"] else " et les actions proposées")
+             + ". Aucune donnée individuelle.")
+    nom = re.sub(r"[^a-z0-9]+", "_", moteur.normaliser(" ".join([titre, per] + list(libelles.values())))).strip("_")[:80]
+    texte += "\n\n" + note_ast("Pour le bilan de tous les sujets, demandez « rapport complet ».")
+    return ("\n\n".join([texte] + [note_ast(x) for x in r.remarques]),
+            [("Télécharger le rapport (.pdf)", contenu, f"TelcomCI_{nom}.pdf", "application/pdf")])
 
 
 MIME_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -3068,7 +3107,7 @@ def repondre(question, ctx, precedente=None, lecture=None):
     elif r.type == "export":
         texte, fichiers = r_export(r, ctx, precedente)
         if not fichiers:
-            sug = ["Exporte un rapport PDF", "Taux de départ par département"]
+            sug = ["Rapport complet", "Taux de départ par département"]
     elif r.type == "individu":
         texte, fig, page = r_individu(r)
     elif r.type == "inconnu":
@@ -3255,7 +3294,8 @@ def panneau_assistant(url):
             fil_conversation(url)
             if not hist or hist[-1]["url"] != url:
                 st.markdown("Une question sur cette page ? Je tiens compte de sa période et de son département.")
-                for k, q in enumerate(["Résume cette page"] + PAGES_ASSISTANT[url][2]):
+                export = ["Exporte cette page en PDF"] if url in rapport_page.SUJETS else []
+                for k, q in enumerate(["Résume cette page"] + PAGES_ASSISTANT[url][2] + export):
                     st.button(q, key=f"ast-prop-{url}-{k}", on_click=poser, args=(q, url), width="stretch")
         with st.container(key="ast-pied"):
             st.chat_input("Votre question…", key="ast-saisie", max_chars=300, on_submit=poser_saisie, args=("ast-saisie", url))
