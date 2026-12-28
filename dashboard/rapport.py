@@ -88,6 +88,15 @@ def fcfa(x):
     return f"{x / 1e3:.0f} k"
 
 
+GROUPE_MIN = 5            # un groupe plus petit pourrait révéler le salaire ou les absences d'une personne
+
+
+def groupes_publiables(d, axe):
+    """Lignes dont le groupe (département ou grade) compte au moins GROUPE_MIN personnes."""
+    n = d.groupby(axe)["id"].transform("size")
+    return d[(n >= GROUPE_MIN) & (d[axe] != "Non renseigné")]
+
+
 def _png(fig, largeur_cm, hauteur_cm):
     buf = io.BytesIO()
     fig.savefig(buf, format="png", dpi=200, bbox_inches="tight", transparent=True)
@@ -102,7 +111,9 @@ def _icone(nom, taille=0.9, teinte="sombre"):
 
 
 def _barres_h(serie, titre, fmt, largeur=8.6, hauteur=6.2, surligner="max"):
-    serie = serie.sort_values()
+    serie = serie.dropna().sort_values()
+    if serie.empty:                    # petit département : aucun groupe assez grand pour être publié
+        return Paragraph(f"<b>{titre}</b><br/>Effectif insuffisant pour publier ce graphique.", S["petit"])
     fig, ax = plt.subplots(figsize=(largeur / 2.54, hauteur / 2.54))
     cible = serie.idxmax() if surligner == "max" else None
     couleurs = [ORANGE if k == cible else GRIS_CLAIR for k in serie.index]
@@ -333,7 +344,7 @@ def bilan(df, scores, taux_niveaux, per, prec, coh, coh_prec, contexte, nominati
     hc, hp = h[h["periode"] == coh], (h[h["periode"] == coh_prec] if coh_prec else h.iloc[:0])
     perimetre = contexte["departement"]
     tous = perimetre.startswith("Tous")
-    sc = scores if tous else scores[scores["departement"] == perimetre]
+    sc = scores                                        # déjà limité au périmètre par l'appelant
     # périmètre d'un seul département : les répartitions se font par grade
     axe, lib_axe, lib_axe_cap = ("departement", "département", "Département") if tous else ("grade", "grade", "Grade")
 
@@ -355,7 +366,8 @@ def bilan(df, scores, taux_niveaux, per, prec, coh, coh_prec, contexte, nominati
     # --- messages clés
     td = hc[hc[axe] != "Non renseigné"].groupby(axe)["target"].agg(["mean", "size", "sum"])
     td = td[td["size"] >= 20].sort_values("mean", ascending=False)
-    sig = sc[sc["signale"]][axe].value_counts()
+    publiables = groupes_publiables(sc, axe)
+    sig = publiables[publiables["signale"]][axe].value_counts()
     sous_ref = (cur["ratio_salaire_reference"] < 0.9)
     messages = [("Un effectif en croissance soutenue",
                  f"{nb(eff)} collaborateurs au {dates[per]}"
@@ -391,12 +403,12 @@ def bilan(df, scores, taux_niveaux, per, prec, coh, coh_prec, contexte, nominati
     ax.legend(frameon=False, fontsize=7.5, loc="lower right", ncols=2, bbox_to_anchor=(1, -0.16))
     ax.set_title("Pyramide des âges (femmes · hommes)")
     g_pyr = _png(fig, 8.6, 6)
-    g_masse = _barres_h(cur[cur[axe] != "Non renseigné"].groupby(axe)["salaire_mensuel"].sum(),
+    g_masse = _barres_h(groupes_publiables(cur, axe).groupby(axe)["salaire_mensuel"].sum(),
                         f"Masse salariale mensuelle par {lib_axe} (FCFA)", fcfa, hauteur=7)
-    gr = cur.groupby("grade")["salaire_mensuel"]
+    gr = groupes_publiables(cur, "grade").groupby("grade")["salaire_mensuel"]
     fig, ax = plt.subplots(figsize=(8.6 / 2.54, 7 / 2.54))
     x = np.arange(len(gr.median()))
-    ax.bar(x, gr.median().values, color=[GRIS_CLAIR] * (len(x) - 1) + [ORANGE], width=.6)
+    ax.bar(x, gr.median().values, color=([GRIS_CLAIR] * (len(x) - 1) + [ORANGE])[-len(x):] if len(x) else None, width=.6)
     ax.errorbar(x, gr.median().values, yerr=[gr.median() - gr.quantile(.25), gr.quantile(.75) - gr.median()],
                 fmt="none", ecolor="#333333", capsize=3, linewidth=1)
     for i, v in enumerate(gr.median().values):
@@ -408,8 +420,10 @@ def bilan(df, scores, taux_niveaux, per, prec, coh, coh_prec, contexte, nominati
     g_grade = _png(fig, 8.6, 7)
     fh = cur[cur["genre"].isin(["F", "M"])].groupby(["grade", "genre"])["salaire_mensuel"].median().unstack()
     n_fh = cur[cur["genre"].isin(["F", "M"])].groupby(["grade", "genre"]).size().unstack()
+    fh, n_fh = fh.reindex(columns=["F", "M"]), n_fh.reindex(columns=["F", "M"])
+    fh = fh.where(n_fh >= GROUPE_MIN)
     ecart = (fh["F"] / fh["M"] - 1).where((n_fh["F"] >= 10) & (n_fh["M"] >= 10))
-    g_abs_dep = _barres_h(cur[cur[axe] != "Non renseigné"].groupby(axe)["taux_absenteisme"].mean(),
+    g_abs_dep = _barres_h(groupes_publiables(cur, axe).groupby(axe)["taux_absenteisme"].mean(),
                           f"Taux d'absentéisme par {lib_axe}", lambda v: pct(v, 2), hauteur=7)
     g_abs_per = _courbe(df.groupby("periode")["taux_absenteisme"].mean(), "Taux d'absentéisme par période",
                         lambda v: pct(v, 2), hauteur=7)
@@ -457,7 +471,7 @@ def bilan(df, scores, taux_niveaux, per, prec, coh, coh_prec, contexte, nominati
                     f"{nb(cur['age'].mean(), 1)} ans, ancienneté moyenne {nb(cur['anciennete'].mean(), 1)} ans, "
                     f"{pct((cur['contrat'] == 'CDD').mean(), 0)} de CDD.", S["sous"]),
           _deux(g_eff, g_pyr), Spacer(1, 8),
-          _tableau([[d_, nb(n), pct(f_, 0), nb(a_, 1), pct(c_, 0)] for d_, (n, f_, a_, c_) in
+          _tableau([[d_, nb(n)] + ([pct(f_, 0), nb(a_, 1), pct(c_, 0)] if n >= GROUPE_MIN else ["—"] * 3) for d_, (n, f_, a_, c_) in
                     cur.groupby(axe).agg(n=("id", "size"), f=("genre", lambda s: (s == "F").mean()),
                                                    a=("age", "mean"), c=("contrat", lambda s: (s == "CDD").mean()))
                     .sort_values("n", ascending=False).iterrows()],
@@ -470,7 +484,8 @@ def bilan(df, scores, taux_niveaux, per, prec, coh, coh_prec, contexte, nominati
           _tableau([[g_, nb(fh.loc[g_, "F"]), nb(fh.loc[g_, "M"]),
                      pct(ecart.get(g_)) if not pd.isna(ecart.get(g_)) else "effectif insuffisant"] for g_ in fh.index],
                    ["Grade", "Médiane femmes (FCFA)", "Médiane hommes (FCFA)", "Écart F/H"], [3, 4.9, 4.9, 4.8]),
-          Spacer(1, 4), Paragraph("Écart calculé seulement si au moins 10 femmes et 10 hommes dans le grade. Écart brut : "
+          Spacer(1, 4), Paragraph("Écart calculé seulement si au moins 10 femmes et 10 hommes dans le grade ; médiane affichée à "
+                                  "partir de 5 personnes. Écart brut : "
                                   "il ne tient pas compte du poste ni de l'ancienneté.", S["petit"])]
     e += [PageBreak(), Paragraph("Absentéisme", S["titre"]),
           Paragraph(f"Taux d'absentéisme de {pct(absn, 2)} (jours d'absence sur 6 mois ÷ {jours_ouvres} jours ouvrés), "
@@ -491,7 +506,7 @@ def bilan(df, scores, taux_niveaux, per, prec, coh, coh_prec, contexte, nominati
         "Données semestrielles TelcomCI de juin 2022 à décembre 2024. Un départ correspond à une sortie dans les six mois "
         "suivant la date de référence ; il est connu jusqu'à la cohorte de juin 2024. Une arrivée correspond à une embauche "
         "dans les six mois précédant la date de référence. Une valeur non renseignée n'est jamais comptée comme une valeur "
-        "faible. Les associations présentées ne démontrent aucune causalité. Le niveau de risque provient d'un modèle de "
+        "faible. Les groupes de moins de 5 personnes ne sont pas détaillés. Les associations présentées ne démontrent aucune causalité. Le niveau de risque provient d'un modèle de "
         "classement validé sur trois cohortes (validation temporelle) ; le genre n'est pas utilisé par ce modèle. Il sert "
         "à prioriser des échanges RH et ne peut fonder aucune décision défavorable (sanction, rémunération, promotion, "
         "formation).", S["corps"])])]
@@ -535,7 +550,7 @@ def plan_action(cur, hc, sc, taux_niveaux, axe="departement", lib_axe="départem
                             action="Entretiens de carrière et plan de développement individuel",
                             indicateur="Engagement au semestre suivant"))
     absn = cur["taux_absenteisme"].mean()
-    ab = cur[cur[axe] != "Non renseigné"].groupby(axe)["taux_absenteisme"].mean()
+    ab = groupes_publiables(cur, axe).groupby(axe)["taux_absenteisme"].mean()
     if len(ab) and ab.max() > absn * 1.15:
         actions.append(dict(priorite="Moyenne", page="absences-departement",
                             constat=f"{ab.idxmax()} : absentéisme de {pct(ab.max(), 2)} contre {pct(absn, 2)} en moyenne",

@@ -156,3 +156,79 @@ def test_script_accepte_par_streamlit():
     texte = (RACINE / "dashboard" / "animations.html").read_text(encoding="utf-8")
     corps = texte.strip().removeprefix("<script>").removesuffix("</script>")
     assert not re.search(r"</?[a-zA-Z!]", corps)
+
+
+@pytest.mark.parametrize("question,cle,dep,periode", [
+    ("exporte un rapport", "pdf", None, None),
+    ("peux-tu me faire un rapport du DEP04 ?", "pdf", "DEP04", None),
+    ("tu peux faire un bilan pour 2023 S1", "pdf", None, "2023 S1"),
+    ("je veux le raport en pdf", "pdf", None, None),
+    ("donne moi le classeur excel du DEP06", "excel", "DEP06", None),
+    ("télécharge les données en excel", "excel", None, None),
+])
+def test_demandes_export(app, question, cle, dep, periode):
+    r = app["moteur"].analyser(question, app["DF"], app["PERIODES"], app["PERIODES_HIST"])
+    assert (r.type, r.cle, r.filtres.get("departement"), r.periode) == ("export", cle, dep, periode)
+
+
+def test_par_rapport_a_n_est_pas_un_rapport(app):
+    r = app["moteur"].analyser("salaire du DEP04 par rapport à l'entreprise", app["DF"], app["PERIODES"], app["PERIODES_HIST"])
+    assert r.type == "calcul" and r.mesure.cle == "salaire"
+
+
+@pytest.mark.parametrize("question", ["stat", "stats", "donne moi des stats", "je veux des statistiques", "les stats du DEP04", "kpi"])
+def test_stat_donne_l_essentiel(app, question):
+    role("drh")
+    x, texte = reponse(app, question, {"page": "salaires", "periode": "2024 S2", "dep": "Tous"})
+    assert x["requete"].type == "resume" and "L'essentiel" in texte and "FCFA" in texte
+    assert ("DEP04" in texte.split("L'essentiel")[1].split("\n")[0]) == ("DEP04" in question)
+
+
+def test_export_de_la_reponse(app):
+    import io
+    from openpyxl import load_workbook
+    role("direction")
+    x, _ = reponse(app, "taux de départ par grade")
+    y, _ = reponse(app, "exporte ça en excel", None, x["requete"])
+    ws = load_workbook(io.BytesIO(y["fichiers"][0][1])).active
+    s1 = app["DF"][app["DF"]["periode"] == "2024 S1"]
+    attendu = s1.groupby("grade")["target"].mean()
+    lu = {ws.cell(i, 1).value: ws.cell(i, 2).value for i in range(5, ws.max_row + 1)}
+    assert set(lu) == set(attendu.index) and all(abs(lu[g] - attendu[g]) < 1e-9 for g in lu)
+
+
+def test_exports_direction_sans_donnee_individuelle(app):
+    import io
+    from openpyxl import load_workbook
+    role("direction")
+    x, _ = reponse(app, "classeur excel du DEP04")
+    wb = load_workbook(io.BytesIO(x["fichiers"][0][1]), read_only=True)
+    contenu = " ".join(str(c) for ws in wb for ligne in ws.iter_rows(values_only=True) for c in ligne if c is not None)
+    assert not re.search(r"OBS\d{6}", contenu)
+    x, _ = reponse(app, "rapport du DEP04")
+    assert x["fichiers"][0][1][:5] == b"%PDF-" and "DEP04" in x["fichiers"][0][2]
+
+
+@pytest.mark.parametrize("question", ["rapport du DEP01", "rapport du DEP06", "rapport du DEP05 pour 2022 S1"])
+def test_rapport_petit_departement(app, question):
+    """Aucun groupe assez grand pour certains graphiques : le rapport doit sortir quand même."""
+    role("drh")
+    assert reponse(app, question)[0]["fichiers"][0][1][:5] == b"%PDF-"
+
+
+def test_petits_groupes_masques_dans_les_exports(app):
+    """DEP01 : certains grades n'ont qu'une personne ; son salaire ne doit pas sortir dans les fichiers de la Direction."""
+    import io
+    from openpyxl import load_workbook
+    s2 = app["DF"][(app["DF"]["periode"] == "2024 S2") & (app["DF"]["departement"] == "DEP01")]
+    tailles = s2.groupby("grade").size()
+    role("direction")
+    x, _ = reponse(app, "classeur excel du DEP01")
+    ws = load_workbook(io.BytesIO(x["fichiers"][0][1]))["Rémunération par grade"]
+    lignes = {l[0]: l[1:] for l in ws.iter_rows(min_row=5, values_only=True) if l[0]}
+    for grade, n in tailles.items():
+        assert lignes[grade][0] == n and (lignes[grade][1] is None) == (n < 5), grade
+    role("drh")
+    x, _ = reponse(app, "classeur excel du DEP01")
+    ws = load_workbook(io.BytesIO(x["fichiers"][0][1]))["Rémunération par grade"]
+    assert all(l[2] for l in ws.iter_rows(min_row=5, values_only=True) if l[0])

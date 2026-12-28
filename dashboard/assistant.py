@@ -154,7 +154,7 @@ pres present presente presents prochain progresse progresser progression proport
 quoi rang rapport reel repartition repartir represente representent sa sans savoir se second selon semestre semestres sera ses si situation soit sommes son sont
 sort sous souvent stp suis suit suivant superieur sur svp ta tableau tandis taux te tel telle temps tendance tes ton top toujours total totale tous tout
 toute toutes travaille travaillent tres trois troisieme trop trouve tu un une uns valeur valeurs va variation varie vers veux voir vont vos votre voudrais vous
-vraiment vu y bas basse gros grosse pire pires etat classement classe classer plait donnees telcomci societe statistique statistiques comporte compte comptent""".split())
+vraiment vu y stat stats kpi kpis bas basse gros grosse pire pires etat classement classe classer plait donnees telcomci societe statistique statistiques comporte compte comptent""".split())
 MOTS_PERSONNES = ["collaborat", "salarie", "employe", "personne", "gens", "agent", "travailleur", "membre", "effectif", "homme", "femme",
                   "masculin", "feminin", "cadre", "jeune", "senior", "monde"]
 MOTS_DOMAINE = ["salaire", "salariale", "salaires", "remuneration", "absence", "absences", "absenteisme", "turnover", "departement",
@@ -162,13 +162,13 @@ MOTS_DOMAINE = ["salaire", "salariale", "salaires", "remuneration", "absence", "
                 "ville", "villes", "grade", "grades", "genre", "contrat", "contrats", "poste", "postes", "generation", "femmes",
                 "femme", "hommes", "homme", "cadres", "cadre", "risque", "arrivees", "recrutement", "recrutements", "embauches",
                 "mediane", "median", "masse", "moyenne", "moyen", "semestre", "periode", "evolution", "pourcentage", "proportion",
-                "collaborateurs", "employes", "salaries", "demission", "demissions", "doctorat", "justifiees", "repartition",
+                "rapport", "exporter", "telecharger", "statistiques", "collaborateurs", "employes", "salaries", "demission", "demissions", "doctorat", "justifiees", "repartition",
                 "comparer", "compare", "combien", "nombre", "resume", "abidjan", "bouake", "korhogo", "yamoussoukro"]
 
 
 @dataclass
 class Requete:
-    type: str = "calcul"              # calcul, part, definition, resume, catalogue, message, individu, inconnu
+    type: str = "calcul"              # calcul, part, definition, resume, catalogue, message, individu, export, inconnu
     cle: str = ""                     # catalogue / message : réponse visée ; individu : identifiant
     mesure: Mesure | None = None
     filtres: dict = field(default_factory=dict)            # colonne -> valeur ou liste de valeurs
@@ -187,6 +187,7 @@ class Requete:
     generique: bool = False                                # « combien » sans objet reconnu : effectif supposé
     inconnus: list = field(default_factory=list)
     remarques: list = field(default_factory=list)
+    tableau: object = None                                 # résultat calculé, pour le téléchargement
 
     @property
     def libelles_filtres(self):
@@ -233,6 +234,11 @@ DEFINITION = (r"\bc(?:'est)? (?:quoi|koi)|qu'est[- ]ce (?:que|qu')|qu'entend|que
               r"comment (?:est|sont|se|on|as|avez)?[- ]?(?:tu |vous |ce )?(?:calcul|mesur)")
 RESUME = (r"\bresum|synthese|chiffres? cles?|points? cles?|a retenir|que retenir|explique[rz]?[- ](?:moi )?(?:cette|la|ce)|"
           r"cette page|que (?:montre|dit|disent)|interpret|analyse[rz]?[- ](?:moi )?(?:cette|la|ces|ce)\b|commente|l'essentiel")
+# « stats », « donne-moi des chiffres » : sans mesure précise, l'essentiel de la page
+STATS = r"\b(?:stats?|statistiques?|kpis?|indicateurs?|(?:des|les|quelques) chiffres)\b"
+# « par rapport à » n'est pas une demande de rapport
+EXPORT = (r"\bexport|\btelecharg|\bpdf\b|\bexcel\b|\bxlsx?\b|\bcsv\b|\bclasseur|\bimprim|\bbilan\b|"
+          r"(?<!par )\brapports?\b(?! (?:a|au|aux|avec|entre)\b)")
 CATALOGUE = [
     ("cout_depart", r"\bcoute?\w*\b.*\b(?:depart|turnover|demission)|simul"),
     ("actions", r"recommand|que faire|quoi faire|quelles? (?:sont les )?(?:action|mesure|priorite)s?\b|conseil(?!l)|"
@@ -448,8 +454,15 @@ def analyser(question, df, periodes, periodes_hist, contexte=None, precedente=No
         return Requete("message", "bonjour")
     if re.fullmatch(r"(?:ok |super |tres bien |parfait |d'accord )*(?:merci\b.*|ok|super|parfait|d'accord)", nu):
         return Requete("message", "merci")
-    if lecture is None and re.search(AIDE, t):
+    export = lecture is None and re.search(EXPORT, t) is not None
+    if lecture is None and not export and re.search(AIDE, t):
         return Requete("message", "aide")
+
+    def demande(genre, cle=""):
+        """Résumé ou export limité aux filtres cités dans la question."""
+        cites = [x for x in trouves if x[2] is not None]
+        return Requete(genre, cle, filtres={x[1]: x[2] for x in cites}, libelles={x[1]: x[3] for x in cites},
+                       periode=r.periode or (r.plage[1] if r.plage else None), remarques=r.remarques)
 
     # --- identifiant d'un collaborateur, ou « son salaire » sur la fiche
     m = re.search(r"\b([a-z]{3}\d{6})\b", t)
@@ -458,6 +471,14 @@ def analyser(question, df, periodes, periodes_hist, contexte=None, precedente=No
 
     trouves, reste = _filtres(t, df)
     reste = _periodes(reste, r, periodes)
+    if export:
+        # « exporte ce résultat », « en Excel » juste après une réponse chiffrée : c'est elle que l'on veut
+        reponse = re.search(r"\b(?:ca|cela|ceci|reponse|resultats?|tableau|graphique|csv|ce chiffre|ces chiffres)\b", t)
+        complet = re.search(r"\brapports?\b|\bbilan\b|\bpdf\b|\bclasseur|\bcomplet", t)
+        suivi = precedente is not None and precedente.tableau is not None and not trouves
+        if not complet and (reponse or suivi):
+            return Requete("export", "reponse")
+        return demande("export", "excel" if re.search(r"\bexcel\b|\bxlsx?\b|\bclasseur|\bcsv\b", t) else "pdf")
     r.repartition = r.repartition or _repartition(reste)
     if r.repartition is None and re.search(r"\b(?:evolu|tendance|au fil|historique|dans le temps|courbe|augmente|baisse|diminue|"
                                            r"progress|depuis)", reste) and not re.search(r"augmentation", reste) and not r.periode:
@@ -529,7 +550,10 @@ def analyser(question, df, periodes, periodes_hist, contexte=None, precedente=No
             return Requete("resume")
         return Requete("inconnu", inconnus=r.inconnus)
     if lecture is None and re.search(RESUME, t) and (r.mesure is None or "page" in t):
-        return Requete("resume")
+        return demande("resume")
+    if lecture is None and re.search(STATS, t) and r.mesure is None and not r.repartition and not complement \
+            and not re.search(r"\bparts?\b|pourcentage|proportion|%", t):
+        return demande("resume")
 
     r.generique = generique
 
